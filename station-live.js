@@ -700,7 +700,7 @@
       sheet.querySelector("[data-settings-close]").addEventListener("click", close);
       sheet.querySelector("[data-open-configuration]")?.addEventListener("click", showConfiguration);
       sheet.querySelector("[data-sensor-remove]")?.addEventListener("click", async (event) => {
-        if (!window.confirm("确定进入 Z-Wave 移除模式吗？请确认传感器会被移出网络。")) return;
+        if (!window.confirm("确定进入 Z-Wave 移除模式吗？请确认设备会被移出网络。")) return;
         const button = event.currentTarget;
         const status = sheet.querySelector("[data-sensor-remove-status]");
         button.disabled = true;
@@ -862,6 +862,23 @@
     return `<div class="sensor-device-page"><header class="device-top"><button class="device-back" type="button" data-device-back aria-label="返回设备列表">←</button><div><p class="eyebrow">Z-WAVE SENSOR · NODE ${escapeHtml(detail.node_id)}</p><h1>${escapeHtml(detail.name || detail.label || `Node ${detail.node_id}`)}</h1><p>${escapeHtml(detail.area || "未分区")} · ${escapeHtml(detail.device_class || "通用传感器")}</p></div><button class="device-settings-button ${state.devicePane === "settings" ? "selected" : ""}" type="button" data-device-settings aria-label="设备设置">⚙</button></header><section class="zw-card sensor-summary-card"><div class="zw-card-head"><h2>传感器状态</h2><span class="zw-pill ${statusClass}">${statusLabel}</span></div><div class="zw-control"><div class="zw-orb sensor-orb ${statusClass}"><span>◌</span></div><strong>${escapeHtml(capabilityText)}</strong><p>${statusLabel} · 页面仅显示设备实际支持并上报的传感器类型</p></div>${tiles.length ? `<div class="zw-tiles">${tiles.map(([title, value, note, extra]) => `<article><small>${title}</small><strong>${escapeHtml(value)}</strong><span>${note}</span>${extra || ""}</article>`).join("")}</div>` : ""}</section><div class="zw-layout sensor-layout">${cards}${empty}${logMarkup(detail)}</div></div>`;
   }
 
+
+  function switchPageMarkup(detail) {
+    const open = detail.switch_state === "on";
+    const closed = detail.switch_state === "off";
+    const tone = open ? "on" : closed ? "off" : "unknown";
+    const action = open ? "off" : "on";
+    const label = open ? "已打开" : closed ? "已关闭" : "状态未知";
+    const hint = open ? "点击关闭" : "点击打开";
+    const button = detail.control_available
+      ? `<button class="zw-orb switch-orb ${tone}" type="button" data-switch-command="${action}" aria-label="${hint}"><span>${open ? "开" : "关"}</span></button>`
+      : `<div class="zw-orb switch-orb unknown"><span>关</span></div>`;
+    const statistics = detail.statistics || {};
+    const tiles = [["状态", label, open ? "阀门打开" : closed ? "阀门关闭" : "等待状态"]];
+    if (statistics.last_seen) tiles.push(["最近活动", formatWhen(statistics.last_seen), "最后通信"]);
+    return `<div class="sensor-device-page"><header class="device-top"><button class="device-back" type="button" data-device-back aria-label="返回设备列表">←</button><div><p class="eyebrow">Z-WAVE SWITCH · NODE ${escapeHtml(detail.node_id)}</p><h1>${escapeHtml(detail.name || detail.label || `Node ${detail.node_id}`)}</h1><p>${escapeHtml(detail.area || "未分区")} · ${escapeHtml(detail.device_class || "开关")}</p></div><button class="device-settings-button" type="button" data-device-settings aria-label="设备设置">⚙</button></header><section class="zw-card sensor-summary-card"><div class="zw-card-head"><h2>开关状态</h2><span class="zw-pill ${tone}">${label}</span></div><div class="zw-control">${button}<strong>${label}</strong><p>${hint} · 点击切换水阀开关</p></div><div class="zw-tiles">${tiles.map(([title, value, note]) => `<article><small>${title}</small><strong>${escapeHtml(String(value))}</strong><span>${note}</span></article>`).join("")}</div></section><div class="zw-layout sensor-layout">${logMarkup(detail)}</div></div>`;
+  }
+
   async function renderDevicePage() {
     const page = document.querySelector("#devicePage");
     if (!page || !state.deviceId) return;
@@ -880,6 +897,36 @@
     const frame = page.querySelector("iframe");
     if (frame && frame.dataset.node === String(detail.node_id)) return;
     const hasLockControl = (detail.features || []).some((feature) => feature.kind === "lock");
+    const hasSwitchControl = !hasLockControl && (detail.control_type === "switch" || (detail.features || []).some((feature) => feature.id === "switch"));
+    if (hasSwitchControl) {
+      page.className = "view active";
+      page.innerHTML = switchPageMarkup(detail);
+      page.querySelector("[data-device-back]")?.addEventListener("click", () => {
+        state.deviceId = null;
+        window.showStationView?.("devices");
+      });
+      page.querySelector("[data-device-settings]")?.addEventListener("click", () => openSensorSettings(detail));
+      page.querySelector("[data-switch-command]")?.addEventListener("click", async (event) => {
+        const button = event.currentTarget;
+        const action = button.dataset.switchCommand;
+        button.disabled = true;
+        button.classList.add("busy");
+        try {
+          await api(`/api/station/zwave/node/${detail.node_id}/switch`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action }),
+          });
+          showPocNotice(action === "on" ? "打开命令已发送" : "关闭命令已发送");
+          await refresh();
+        } catch (error) {
+          showPocNotice(error.message || "开关命令失败");
+          button.disabled = false;
+          button.classList.remove("busy");
+        }
+      });
+      return;
+    }
     if (!hasLockControl) {
       page.className = "view active";
       page.innerHTML = sensorPageMarkup(detail);

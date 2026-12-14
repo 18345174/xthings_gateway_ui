@@ -5545,3 +5545,9 @@ body.device-open .content { width: 100%; flex: 1 1 auto; min-height: 0; padding:
 .sensor-settings-nav small { margin-top: 2px; color: var(--muted); font-size: 12px; }
 .sensor-settings-nav b { color: #94a3b8; font-size: 22px; font-weight: 500; }
 .sensor-settings-nav:hover { border-color: rgba(1, 88, 189, .35); background: var(--primary-soft); }
+
+.zw-orb.switch-orb.on { background: #0284c7; box-shadow: 0 0 25px rgba(2, 132, 199, .35); }
+.zw-orb.switch-orb.off { background: #059669; box-shadow: 0 0 25px rgba(16, 185, 129, .35); }
+.zw-orb.switch-orb span { font-size: 28px; font-weight: 700; }
+.zw-pill.on { background: #e0f2fe; color: #0369a1; }
+.zw-pill.off { background: #ecfdf5; color: #047857; }

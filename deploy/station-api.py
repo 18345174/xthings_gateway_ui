@@ -1932,6 +1932,37 @@ def set_zwave_configuration(node_id: int, parameter: object, value: object, read
     return {"node_id": node_id, "parameter": parameter_id, "value": numeric, "accepted": True, "result": result}
 
 
+def switch_state_from_node(node: dict) -> str:
+    current = node_value(node, 37, "currentValue")
+    target = node_value(node, 37, "targetValue")
+    value = current if isinstance(current, bool) else target if isinstance(target, bool) else None
+    if value is True:
+        return "on"
+    if value is False:
+        return "off"
+    return "unknown"
+
+
+def set_zwave_switch(node_id: int, on: bool) -> dict:
+    network = zwave_network_state() or {}
+    device = next((item for item in network.get("devices", []) if item.get("node_id") == node_id), None)
+    if device is None:
+        raise KeyError(node_id)
+    if "Binary Switch" not in (device.get("command_classes") or []):
+        raise ValueError("This device does not expose Binary Switch")
+    result = zwave_command(
+        "node.set_value",
+        {
+            "nodeId": node_id,
+            "valueId": {"commandClass": 37, "endpoint": 0, "property": "targetValue"},
+            "value": bool(on),
+        },
+        timeout=20,
+    )
+    append_device_log(node_id, "command", "打开开关" if on else "关闭开关")
+    return {"node_id": node_id, "on": bool(on), "accepted": True, "result": result}
+
+
 def set_zwave_lock(node_id: int, locked: bool) -> dict:
     action = "lock" if locked else "unlock"
     _reported_lock.pop(node_id, None)
@@ -2079,12 +2110,15 @@ def zwave_network_state() -> dict | None:
                 lock_state = apply_reported_lock(node_id, lock_state_from_mode(node_value(node, 98, "currentMode")))
                 door_status = node_value(node, 98, "doorStatus")
                 bolt_status = node_value(node, 98, "boltStatus")
+            switch_state = switch_state_from_node(node) if control_type == "switch" else None
             control_available = (
                 online
                 and ready
                 and not security_missing
-                and control_type == "lock"
-                and "Door Lock" in command_classes
+                and (
+                    (control_type == "lock" and "Door Lock" in command_classes)
+                    or (control_type == "switch" and "Binary Switch" in command_classes)
+                )
             )
             display_name = str(node.get("name") or "").strip()
             area = str(node.get("location") or "").strip() or "Unassigned"
@@ -2129,6 +2163,7 @@ def zwave_network_state() -> dict | None:
                     "secure": secure,
                     "security_missing": security_missing,
                     "control_available": control_available,
+                    "switch_state": switch_state,
                     "lock_state": lock_state,
                     "door_status": door_status if isinstance(door_status, str) else None,
                     "bolt_status": bolt_status if isinstance(bolt_status, str) else None,
@@ -2605,6 +2640,22 @@ class Handler(SimpleHTTPRequestHandler):
             except Exception as error:
                 self.send_error_json(HTTPStatus.BAD_GATEWAY, "Unable to update configuration")
                 self.log_error("configuration update failed: %s", error)
+            else:
+                self.send_json(result, HTTPStatus.ACCEPTED)
+            return
+        if match := re.fullmatch(r"/api/station/zwave/node/(\d+)/switch", path):
+            action = str(payload.get("action", ""))
+            if action not in {"on", "off"}:
+                self.send_error_json(HTTPStatus.BAD_REQUEST, "Switch action must be on or off")
+                return
+            try:
+                result = set_zwave_switch(int(match.group(1)), action == "on")
+            except KeyError:
+                self.send_error_json(HTTPStatus.NOT_FOUND, "Z-Wave node not found")
+            except ValueError as error:
+                self.send_error_json(HTTPStatus.CONFLICT, str(error))
+            except RuntimeError as error:
+                self.send_error_json(HTTPStatus.BAD_GATEWAY, str(error))
             else:
                 self.send_json(result, HTTPStatus.ACCEPTED)
             return
