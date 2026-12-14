@@ -615,11 +615,134 @@
       { title: "Identity", body: factList(feature("identity")?.readings) },
       { title: "Version", body: factList(feature("version")?.readings) },
     ];
-    const extra = features.filter((item) => ["user-code", "user-credential", "configuration", "firmware"].includes(item.id));
+    const extra = features.filter((item) => ["user-code", "user-credential", "firmware"].includes(item.id));
     const extraMarkup = extra.length
       ? `<section class="device-settings-block"><h2>Also reported</h2><div class="device-support-list">${extra.map((item) => `<span><b>${featureIcon(item)}</b>${escapeHtml(item.title)}</span>`).join("")}</div></section>`
       : "";
-    return `<div class="device-settings">${sections.map((section) => `<section class="device-settings-block"><h2>${escapeHtml(section.title)}</h2>${section.body}</section>`).join("")}${extraMarkup}</div>`;
+    return `<div class="device-settings">${sections.map((section) => `<section class="device-settings-block"><h2>${escapeHtml(section.title)}</h2>${section.body}</section>`).join("")}${configurationMarkup(detail)}${extraMarkup}<section class="device-settings-block"><h2>设备维护</h2><p class="device-settings-empty">开启 Z-Wave 移除模式后，请在传感器上执行设备规定的移除操作。</p><button type="button" class="device-remove-action" data-sensor-remove>开启 Z-Wave 移除模式</button><p class="device-remove-status" data-sensor-remove-status hidden></p></section></div>`;
+  }
+
+
+  function configurationMarkup(detail) {
+    const feature = (detail.features || []).find((item) => item.id === "configuration");
+    if (!feature) return "";
+    const count = (feature.readings || []).filter((reading) => Number.isInteger(reading.parameter)).length;
+    return `<section class="device-settings-block"><h2>Configuration</h2><button type="button" class="sensor-settings-nav" data-open-configuration><span><strong>Configuration</strong><small>${count ? `${count} 个参数` : "查看设备参数"}</small></span><b>›</b></button></section>`;
+  }
+
+  function configurationPageMarkup(detail) {
+    const feature = (detail.features || []).find((item) => item.id === "configuration");
+    const readings = (feature?.readings || []).filter((reading) => Number.isInteger(reading.parameter));
+    if (!readings.length) {
+      return `<div class="device-settings"><section class="device-settings-block"><h2>Configuration</h2><p class="device-settings-empty">设备支持配置，但当前还没有上报参数。唤醒设备后可以读取和修改。</p></section></div>`;
+    }
+    const rows = readings.map((reading) => {
+      const parameter = reading.parameter;
+      const propertyKey = Number.isInteger(reading.property_key) ? reading.property_key : "";
+      const hint = [
+        reading.min != null && reading.max != null ? `${reading.min}–${reading.max}` : "",
+        reading.default != null ? `默认 ${reading.default}` : "",
+      ].filter(Boolean).join(" · ");
+      const disabled = reading.writeable === false ? "disabled" : "";
+      const control = Array.isArray(reading.options) && reading.options.length
+        ? `<select data-config-input="${parameter}" data-config-key="${propertyKey}" ${disabled}>${reading.options.map((option) => `<option value="${option.value}" ${Number(option.value) === Number(reading.value) ? "selected" : ""}>${escapeHtml(option.label)}</option>`).join("")}</select>`
+        : `<input data-config-input="${parameter}" data-config-key="${propertyKey}" type="number" inputmode="numeric" value="${escapeHtml(String(reading.value))}" ${reading.min != null ? `min="${reading.min}"` : ""} ${reading.max != null ? `max="${reading.max}"` : ""} ${reading.step != null ? `step="${reading.step}"` : "step=\"1\""} ${disabled}>`;
+      return `<label class="sensor-config-row"><span><strong>${escapeHtml(reading.label)}</strong><small>参数 ${parameter}${propertyKey === "" ? "" : ` · bit ${propertyKey}`}${hint ? ` · ${escapeHtml(hint)}` : ""}</small></span>${control}<button type="button" data-config-save="${parameter}" data-config-key="${propertyKey}" ${disabled}>保存</button></label>`;
+    }).join("");
+    return `<div class="device-settings"><section class="device-settings-block"><h2>Configuration</h2><p class="device-settings-empty">修改会写入设备的 Z-Wave Configuration 参数。休眠设备会在下一次唤醒后生效。</p><div class="sensor-config-list">${rows}</div><p class="device-remove-status" data-config-status hidden></p></section></div>`;
+  }
+
+  function bindConfigurationSaves(root, detail) {
+    root.querySelectorAll("[data-config-save]").forEach((button) => {
+      button.addEventListener("click", async () => {
+        const parameter = Number(button.dataset.configSave);
+        const propertyKey = button.dataset.configKey;
+        const input = root.querySelector(`[data-config-input="${parameter}"][data-config-key="${propertyKey}"]`);
+        const status = root.querySelector("[data-config-status]");
+        const value = Number(input.value);
+        if (!Number.isFinite(value)) {
+          status.hidden = false;
+          status.textContent = "请输入有效的配置值";
+          return;
+        }
+        button.disabled = true;
+        status.hidden = false;
+        status.textContent = "正在写入配置…";
+        try {
+          await api(`/api/station/zwave/node/${detail.node_id}/configuration`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ parameter, value, ...(propertyKey === "" ? {} : { property_key: Number(propertyKey) }) }),
+          });
+          status.textContent = "配置已发送。休眠设备会在下一次唤醒后生效。";
+        } catch (error) {
+          status.textContent = error.message || "配置写入失败";
+        } finally {
+          button.disabled = input.disabled;
+        }
+      });
+    });
+  }
+
+  function openSensorSettings(detail) {
+    document.getElementById("deviceSettingsOverlay")?.remove();
+    const overlay = document.createElement("div");
+    overlay.id = "deviceSettingsOverlay";
+    overlay.className = "sensor-settings-overlay";
+    overlay.innerHTML = `<section class="sensor-settings-sheet" role="dialog" aria-modal="true" aria-labelledby="sensorSettingsTitle"></section>`;
+    document.body.appendChild(overlay);
+    const sheet = overlay.querySelector(".sensor-settings-sheet");
+    const close = () => overlay.remove();
+    overlay.addEventListener("click", (event) => { if (event.target === overlay) close(); });
+    const bindConfiguration = () => bindConfigurationSaves(sheet, detail);
+    const showSettings = () => {
+      sheet.innerHTML = `<header><div><p>设备设置</p><h2 id="sensorSettingsTitle">${escapeHtml(detail.name || `Node ${detail.node_id}`)}</h2></div><button type="button" data-settings-close aria-label="关闭">×</button></header>${settingsMarkup(detail)}`;
+      sheet.querySelector("[data-settings-close]").addEventListener("click", close);
+      sheet.querySelector("[data-open-configuration]")?.addEventListener("click", showConfiguration);
+      sheet.querySelector("[data-sensor-remove]")?.addEventListener("click", async (event) => {
+        if (!window.confirm("确定进入 Z-Wave 移除模式吗？请确认传感器会被移出网络。")) return;
+        const button = event.currentTarget;
+        const status = sheet.querySelector("[data-sensor-remove-status]");
+        button.disabled = true;
+        status.hidden = false;
+        status.textContent = "正在开启移除模式，请在传感器上确认…";
+        try {
+          await api("/api/station/zwave/exclusion/start", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+          const poll = window.setInterval(async () => {
+            try {
+              const job = await api("/api/station/zwave/inclusion");
+              if (job.operation !== "exclusion") return;
+              status.textContent = job.message || "移除模式已开启，请在传感器上确认…";
+              if (["completed", "failed", "cancelled", "aborted"].includes(job.status)) {
+                window.clearInterval(poll);
+                if (job.status === "completed" && job.node_id === Number(detail.node_id)) {
+                  close();
+                  showPocNotice("设备已从 Z-Wave 网络移除");
+                  state.deviceId = null;
+                  state.devicePane = "control";
+                  showStationView("devices");
+                } else if (job.status === "completed") {
+                  status.textContent = "移除流程已完成，请刷新设备列表确认结果";
+                  button.disabled = false;
+                } else {
+                  status.textContent = job.message || "移除流程未完成";
+                  button.disabled = false;
+                }
+              }
+            } catch (_) {}
+          }, 1500);
+        } catch (error) {
+          status.textContent = error.message || "无法开启移除模式";
+          button.disabled = false;
+        }
+      });
+    };
+    const showConfiguration = () => {
+      sheet.innerHTML = `<header><div><p>设备设置</p><h2 id="sensorSettingsTitle">Configuration</h2></div><button type="button" data-settings-back aria-label="返回">←</button></header>${configurationPageMarkup(detail)}`;
+      sheet.querySelector("[data-settings-back]").addEventListener("click", showSettings);
+      bindConfiguration();
+    };
+    showSettings();
   }
 
   function logMarkup(detail) {
@@ -638,62 +761,105 @@
     const overlay = document.createElement("div");
     overlay.id = "deviceSettingsOverlay";
     overlay.className = "fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/45 p-4 sm:p-8";
+    overlay.innerHTML = `<section class="sensor-settings-sheet w-full max-w-lg max-h-[calc(100vh-2rem)] overflow-auto rounded-2xl bg-white shadow-2xl" data-settings-dialog role="dialog" aria-modal="true" aria-labelledby="deviceSettingsTitle"></section>`;
+    document.body.appendChild(overlay);
+    const dialog = overlay.querySelector("[data-settings-dialog]");
+    const close = () => overlay.remove();
+    overlay.addEventListener("click", (event) => { if (event.target === overlay) close(); });
     const identity = (detail.features || []).find((feature) => feature.id === "identity");
     const identityValue = (label) => identity?.readings?.find((reading) => reading.label === label)?.value;
-    const manufacturerId = identityValue("Manufacturer ID");
-    const productType = identityValue("Product type");
-    const productId = identityValue("Product ID");
     const info = [
       ["设备名称", detail.name || detail.label || `Node ${detail.node_id}`],
       ["节点 ID", `Node ${detail.node_id}`],
       ["区域", detail.area || "未分区"],
-      ["制造商 ID", manufacturerId == null ? "未知" : String(manufacturerId)],
-      ["产品类型 ID", productType == null ? "未知" : String(productType)],
-      ["产品 ID", productId == null ? "未知" : String(productId)],
+      ["制造商 ID", identityValue("Manufacturer ID") == null ? "未知" : String(identityValue("Manufacturer ID"))],
+      ["产品类型 ID", identityValue("Product type") == null ? "未知" : String(identityValue("Product type"))],
+      ["产品 ID", identityValue("Product ID") == null ? "未知" : String(identityValue("Product ID"))],
       ["协议", "Z-Wave"],
     ];
-    overlay.innerHTML = `<section class="w-full max-w-lg max-h-[calc(100vh-2rem)] overflow-auto rounded-2xl bg-white shadow-2xl" role="dialog" aria-modal="true" aria-labelledby="deviceSettingsTitle"><header class="flex items-center justify-between border-b border-slate-200 px-5 py-4"><div><p class="text-xs font-semibold uppercase tracking-wider text-indigo-600">设备设置</p><h2 id="deviceSettingsTitle" class="mt-1 text-xl font-semibold text-slate-900">${escapeHtml(detail.name || `Node ${detail.node_id}`)}</h2></div><button type="button" data-settings-close class="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:text-slate-900" aria-label="关闭">×</button></header><div class="space-y-5 p-5"><section><h3 class="text-sm font-semibold text-slate-900">基本信息</h3><dl class="mt-3 divide-y divide-slate-100 rounded-xl border border-slate-200">${info.map(([label,value]) => `<div class="flex items-center justify-between gap-4 px-4 py-3 text-sm"><dt class="text-slate-500">${escapeHtml(label)}</dt><dd class="text-right font-medium text-slate-900">${escapeHtml(String(value))}</dd></div>`).join("")}</dl></section><section class="border-t border-slate-200 pt-5"><h3 class="text-sm font-semibold text-red-700">删除设备</h3><p class="mt-2 text-sm leading-6 text-slate-500">启动 Z-Wave 移除模式后，请在锁具上执行移除操作。设备成功退出网络后，Station 会自动确认删除。</p><button type="button" data-device-remove class="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-red-600 px-4 py-3 text-sm font-semibold text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-60">开启 Z-Wave 移除模式</button><p data-remove-status class="mt-3 hidden text-center text-sm text-slate-600"></p></section></div></section>`;
-    document.body.appendChild(overlay);
-    const close = () => overlay.remove();
-    overlay.querySelector("[data-settings-close]").addEventListener("click", close);
-    overlay.addEventListener("click", (event) => { if (event.target === overlay) close(); });
-    overlay.querySelector("[data-device-remove]").addEventListener("click", async (event) => {
-      const button = event.currentTarget;
-      if (!window.confirm("确定进入 Z-Wave 移除模式吗？请确认锁具会被移出网络。")) return;
-      button.disabled = true;
-      const status = overlay.querySelector("[data-remove-status]");
-      status.classList.remove("hidden");
-      status.textContent = "正在开启移除模式，请在锁具上确认…";
-      try {
-        await api("/api/station/zwave/exclusion/start", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
-        const poll = window.setInterval(async () => {
-          try {
-            const job = await api("/api/station/zwave/inclusion");
-            if (job.operation !== "exclusion") return;
-            status.textContent = job.message || (job.status === "running" ? "移除模式已开启，请在锁具上确认…" : "正在处理移除结果…");
-            if (["completed", "failed", "cancelled", "aborted"].includes(job.status)) {
-              window.clearInterval(poll);
-              if (job.status === "completed" && job.node_id === Number(detail.node_id)) {
-                close();
-                showPocNotice("设备已从 Z-Wave 网络移除");
-                state.deviceId = null;
-                state.devicePane = "control";
-                showStationView("devices");
-              } else if (job.status === "completed") {
-                status.textContent = "移除流程已完成，请刷新设备列表确认结果";
-                button.disabled = false;
-              } else {
-                status.textContent = job.message || "设备移除未完成";
-                button.disabled = false;
+    const showConfiguration = () => {
+      dialog.innerHTML = `<header><div><p>设备设置</p><h2 id="deviceSettingsTitle">Configuration</h2></div><button type="button" data-settings-back aria-label="返回">←</button></header>${configurationPageMarkup(detail)}`;
+      dialog.querySelector("[data-settings-back]").addEventListener("click", showSettings);
+      bindConfigurationSaves(dialog, detail);
+    };
+    const showSettings = () => {
+      dialog.innerHTML = `<header><div><p>设备设置</p><h2 id="deviceSettingsTitle">${escapeHtml(detail.name || `Node ${detail.node_id}`)}</h2></div><button type="button" data-settings-close aria-label="关闭">×</button></header><div class="device-settings"><section class="device-settings-block"><h2>基本信息</h2><div class="device-fact-list">${info.map(([label, value]) => `<div><span>${escapeHtml(label)}</span><b>${escapeHtml(String(value))}</b></div>`).join("")}</div></section>${configurationMarkup(detail)}<section class="device-settings-block"><h2>删除设备</h2><p class="device-settings-empty">启动 Z-Wave 移除模式后，请在锁具上执行移除操作。设备成功退出网络后，Station 会自动确认删除。</p><button type="button" class="device-remove-action" data-device-remove>开启 Z-Wave 移除模式</button><p class="device-remove-status" data-remove-status hidden></p></section></div>`;
+      dialog.querySelector("[data-settings-close]").addEventListener("click", close);
+      dialog.querySelector("[data-open-configuration]")?.addEventListener("click", showConfiguration);
+      dialog.querySelector("[data-device-remove]").addEventListener("click", async (event) => {
+        const button = event.currentTarget;
+        if (!window.confirm("确定进入 Z-Wave 移除模式吗？请确认锁具会被移出网络。")) return;
+        button.disabled = true;
+        const status = dialog.querySelector("[data-remove-status]");
+        status.hidden = false;
+        status.textContent = "正在开启移除模式，请在锁具上确认…";
+        try {
+          await api("/api/station/zwave/exclusion/start", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+          const poll = window.setInterval(async () => {
+            try {
+              const job = await api("/api/station/zwave/inclusion");
+              if (job.operation !== "exclusion") return;
+              status.textContent = job.message || (job.status === "running" ? "移除模式已开启，请在锁具上确认…" : "正在处理移除结果…");
+              if (["completed", "failed", "cancelled", "aborted"].includes(job.status)) {
+                window.clearInterval(poll);
+                if (job.status === "completed" && job.node_id === Number(detail.node_id)) {
+                  close();
+                  showPocNotice("设备已从 Z-Wave 网络移除");
+                  state.deviceId = null;
+                  state.devicePane = "control";
+                  showStationView("devices");
+                } else if (job.status === "completed") {
+                  status.textContent = "移除流程已完成，请刷新设备列表确认结果";
+                  button.disabled = false;
+                } else {
+                  status.textContent = job.message || "设备移除未完成";
+                  button.disabled = false;
+                }
               }
-            }
-          } catch (_) {}
-        }, 1500);
-      } catch (error) {
-        status.textContent = error.message || "无法开启移除模式";
-        button.disabled = false;
-      }
-    });
+            } catch (_) {}
+          }, 1500);
+        } catch (error) {
+          status.textContent = error.message || "无法开启移除模式";
+          button.disabled = false;
+        }
+      });
+    };
+    showSettings();
+  }
+
+  function sensorFeatureTitle(feature) {
+    return {
+      notification: "事件通知",
+      sensor: "传感器读数",
+      "sensor-binary": "状态传感器",
+      level: "数值读数",
+      thermostat: "环境控制",
+    }[feature.id] || feature.title || "传感器能力";
+  }
+
+  function sensorStatus(detail) {
+    // Battery sensors report online=false while asleep; ready is the
+    // controller's capability/readiness signal and must take precedence.
+    if (detail.ready === false) return ["offline", "离线"];
+    if (detail.ready === true) return ["ready", "在线"];
+    return ["unknown", "等待通信"];
+  }
+
+  function sensorPageMarkup(detail) {
+    const [statusClass, statusLabel] = sensorStatus(detail);
+    const features = (detail.features || []).filter((feature) =>
+      ["notification", "sensor", "sensor-binary", "level", "thermostat"].includes(feature.id)
+      && feature.readings?.length,
+    );
+    const battery = Number.isInteger(detail.battery) ? detail.battery : null;
+    const statistics = detail.statistics || {};
+    const tiles = [];
+    if (battery != null) tiles.push(["电池", `${battery}%`, "电池电量", `<i><b style="width:${Math.max(0, Math.min(100, battery))}%"></b></i>`]);
+    if (statistics.last_seen) tiles.push(["最近活动", formatWhen(statistics.last_seen), "最后通信", ""]);
+    const cards = features.map((feature) => `<section class="zw-card sensor-feature-card"><div class="zw-card-head"><h2>${escapeHtml(sensorFeatureTitle(feature))}</h2><span>${escapeHtml(feature.title || feature.id)}</span></div>${factList(feature.readings)}</section>`).join("");
+    const empty = !cards ? `<section class="zw-card"><p class="zw-empty">设备尚未上报传感器读数，唤醒设备后将显示可用数据。</p></section>` : "";
+    const capabilityText = features.length ? `${features.length} 项传感能力` : "等待传感数据";
+    return `<div class="sensor-device-page"><header class="device-top"><button class="device-back" type="button" data-device-back aria-label="返回设备列表">←</button><div><p class="eyebrow">Z-WAVE SENSOR · NODE ${escapeHtml(detail.node_id)}</p><h1>${escapeHtml(detail.name || detail.label || `Node ${detail.node_id}`)}</h1><p>${escapeHtml(detail.area || "未分区")} · ${escapeHtml(detail.device_class || "通用传感器")}</p></div><button class="device-settings-button ${state.devicePane === "settings" ? "selected" : ""}" type="button" data-device-settings aria-label="设备设置">⚙</button></header><section class="zw-card sensor-summary-card"><div class="zw-card-head"><h2>传感器状态</h2><span class="zw-pill ${statusClass}">${statusLabel}</span></div><div class="zw-control"><div class="zw-orb sensor-orb ${statusClass}"><span>◌</span></div><strong>${escapeHtml(capabilityText)}</strong><p>${statusLabel} · 页面仅显示设备实际支持并上报的传感器类型</p></div>${tiles.length ? `<div class="zw-tiles">${tiles.map(([title, value, note, extra]) => `<article><small>${title}</small><strong>${escapeHtml(value)}</strong><span>${note}</span>${extra || ""}</article>`).join("")}</div>` : ""}</section><div class="zw-layout sensor-layout">${cards}${empty}${logMarkup(detail)}</div></div>`;
   }
 
   async function renderDevicePage() {
@@ -713,6 +879,17 @@
     if (state.deviceId !== summaryDevice.id) return;
     const frame = page.querySelector("iframe");
     if (frame && frame.dataset.node === String(detail.node_id)) return;
+    const hasLockControl = (detail.features || []).some((feature) => feature.kind === "lock");
+    if (!hasLockControl) {
+      page.className = "view active";
+      page.innerHTML = sensorPageMarkup(detail);
+      page.querySelector("[data-device-back]")?.addEventListener("click", () => {
+        state.deviceId = null;
+        window.showStationView?.("devices");
+      });
+      page.querySelector("[data-device-settings]")?.addEventListener("click", () => openSensorSettings(detail));
+      return;
+    }
     if (!page.querySelector("#lockToggleBtn")) {
       const html = await fetch(`./zwave-console.html?node=${encodeURIComponent(detail.node_id)}&v=20261213-device-settings6&t=${Date.now()}`, { cache: "no-store" }).then((response) => response.text());
       const parsed = new DOMParser().parseFromString(html, "text/html");

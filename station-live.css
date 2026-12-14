@@ -5226,6 +5226,9 @@ body.device-open .content { width: 100%; flex: 1 1 auto; min-height: 0; padding:
 .zw-pill.locked { background: #ecfdf5; color: #047857; }
 .zw-pill.unlocked { background: #fffbeb; color: #b45309; }
 .zw-pill.unknown { background: #f1f5f9; color: #475569; }
+.zw-pill.ready { background: #ecfdf5; color: #047857; }
+.zw-pill.offline { background: #fff1f2; color: #be123c; }
+
 .zw-control { display: flex; flex-direction: column; align-items: center; padding: 22px 18px 8px; text-align: center; }
 .zw-orb { position: relative; width: 112px; height: 112px; border: 0; border-radius: 50%; color: #fff; font-size: 42px; cursor: pointer; }
 .zw-orb.locked { background: #059669; box-shadow: 0 0 25px rgba(16, 185, 129, .35); }
@@ -5488,3 +5491,57 @@ body.device-open .content { width: 100%; flex: 1 1 auto; min-height: 0; padding:
 .user-method-notice { margin: 4px 0 12px; padding: 9px 11px; border-radius: 8px; background: #eff6ff; color: #1d4ed8; font-size: 12px; line-height: 1.5; }
 .user-method-card { display:flex; flex-direction:column; gap:3px; padding:10px 11px; margin-bottom:12px; border:1px solid #dbeafe; border-radius:8px; background:#f8fbff; color:#1e3a8a; font-size:12px; line-height:1.45; }
 .user-method-card span { color:#64748b; }
+
+
+#devicePage > .sensor-device-page { grid-column: 1 / -1; width: 100%; }
+.sensor-device-page > .device-settings {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.sensor-device-page > .device-settings .device-settings-block { min-width: 0; }
+.sensor-device-page > .device-settings .device-settings-block:last-child { grid-column: 1 / -1; }
+
+.sensor-device-page { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.sensor-summary-card { width: 100%; }
+.sensor-orb { background: #4f46e5; box-shadow: 0 0 25px rgba(79, 70, 229, .24); cursor: default; }
+.sensor-orb.offline, .sensor-orb.unknown { background: #94a3b8; box-shadow: none; }
+.sensor-orb span { font-size: 42px; }
+.sensor-layout { grid-template-columns: minmax(0, 1.15fr) minmax(280px, .85fr); }
+.sensor-feature-card .device-fact-list { padding: 14px 18px 18px; }
+@media (max-width: 900px) { .sensor-layout, .sensor-device-page > .device-settings { grid-template-columns: 1fr; } .sensor-device-page > .device-settings .device-settings-block:last-child { grid-column: auto; } }
+
+
+.device-remove-action { padding: 10px 14px; border: 1px solid #fecdd3; border-radius: 8px; background: #fff1f2; color: #be123c; font: inherit; font-size: 13px; font-weight: 650; cursor: pointer; }
+.device-remove-action:hover { background: #ffe4e6; }
+.device-remove-action:disabled { cursor: wait; opacity: .6; }
+.device-remove-status { margin: 10px 0 0; color: var(--muted); font-size: 12px; }
+
+.sensor-settings-overlay { position: fixed; inset: 0; z-index: 120; display: flex; align-items: flex-start; justify-content: center; padding: 28px 16px; background: rgba(15, 23, 42, .45); }
+.sensor-settings-sheet { width: min(760px, 100%); max-height: calc(100vh - 56px); overflow: auto; border-radius: 16px; background: #fff; box-shadow: 0 24px 60px rgba(15, 23, 42, .28); }
+.sensor-settings-sheet > header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 18px; border-bottom: 1px solid var(--border); background: #fff; }
+.sensor-settings-sheet > header p { margin: 0; color: var(--primary); font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+.sensor-settings-sheet > header h2 { margin: 4px 0 0; font-size: 20px; }
+.sensor-settings-sheet > header button { width: 36px; height: 36px; border: 1px solid var(--border); border-radius: 10px; background: #fff; color: #64748b; font-size: 22px; }
+.sensor-settings-sheet .device-settings { margin: 8px; }
+.sensor-config-list { display: flex; flex-direction: column; }
+.sensor-config-row { display: grid; grid-template-columns: minmax(0, 1fr) 120px auto; gap: 12px; align-items: center; padding: 10px 0; border-top: 1px solid var(--border); }
+.sensor-config-row span { min-width: 0; }
+.sensor-config-row strong, .sensor-config-row small { display: block; }
+.sensor-config-row small { margin-top: 2px; color: var(--muted); font-size: 11px; }
+.sensor-config-row input, .sensor-config-row select { width: 100%; height: 36px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; background: #fff; }
+.sensor-config-row button { height: 36px; padding: 0 12px; border: 0; border-radius: 8px; background: var(--primary); color: #fff; font-weight: 650; }
+.sensor-config-row button:disabled, .sensor-config-row input:disabled, .sensor-config-row select:disabled { cursor: not-allowed; opacity: .55; }
+@media (max-width: 700px) { .sensor-config-row { grid-template-columns: 1fr; } }
+
+.sensor-settings-nav { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 12px; margin: 8px 0 12px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: #fff; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.sensor-settings-nav strong, .sensor-settings-nav small { display: block; }
+.sensor-settings-nav small { margin-top: 2px; color: var(--muted); font-size: 12px; }
+.sensor-settings-nav b { color: #94a3b8; font-size: 22px; font-weight: 500; }
+.sensor-settings-nav:hover { border-color: rgba(1, 88, 189, .35); background: var(--primary-soft); }

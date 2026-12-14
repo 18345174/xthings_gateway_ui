@@ -1398,6 +1398,38 @@ function bindTabletNavigation() {
   $("#openTabletNav")?.setAttribute("aria-expanded", "false");
 }
 
+function bindSystemSettings() {
+  const button = $("#restartZwaveServer");
+  if (!button) return;
+  button.addEventListener("click", async () => {
+    if (!window.confirm("Restart Z-Wave JS Server? Z-Wave controls will be unavailable briefly.")) return;
+    const label = button.querySelector("span:last-child") || button;
+    const icon = button.querySelector("[aria-hidden=\"true\"]");
+    button.disabled = true;
+    button.classList.add("is-loading");
+    button.setAttribute("aria-busy", "true");
+    icon?.classList.add("restart-spinner");
+    if (label !== button) label.textContent = "Restarting…";
+    try {
+      await stationApi("/api/station/system/zwave-js-server/restart", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      showToast("Z-Wave JS Server restarted");
+    } catch (error) {
+      console.error("Could not restart Z-Wave JS Server", error);
+      showToast(`Z-Wave JS restart failed · ${error.message}`);
+    } finally {
+      button.disabled = false;
+      button.classList.remove("is-loading");
+      button.removeAttribute("aria-busy");
+      icon?.classList.remove("restart-spinner");
+      if (label !== button) label.textContent = "Restart Z-Wave JS";
+    }
+  });
+}
+
 function bindSync() {
   $("#syncButton").addEventListener("click", () => {
     const button = $("#syncButton");
@@ -1456,6 +1488,7 @@ function init() {
   bindModals();
   bindThemeSystem();
   bindSync();
+  bindSystemSettings();
   setAuthTab("login");
   window.showStationView = showView;
   restoreViewFromLocation();

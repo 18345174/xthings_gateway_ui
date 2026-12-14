@@ -10,6 +10,7 @@ import mimetypes
 import os
 import re
 import socket
+import subprocess
 import threading
 import time
 import urllib.error
@@ -63,6 +64,24 @@ ENV_FILE = Path(
 PORT = int(os.getenv("STATION_PORT", "4180"))
 STARTED_AT = time.monotonic()
 ZWAVE_INCLUSION_TIMEOUT = int(os.getenv("STATION_ZWAVE_INCLUSION_TIMEOUT", "300"))
+ZWAVE_JS_SERVICE = "zwave-js-server.service"
+
+
+def restart_zwave_js_server() -> dict[str, str]:
+    try:
+        subprocess.run(
+            ["systemctl", "restart", ZWAVE_JS_SERVICE],
+            check=True, capture_output=True, text=True, timeout=45,
+        )
+        status = subprocess.run(
+            ["systemctl", "is-active", ZWAVE_JS_SERVICE],
+            check=True, capture_output=True, text=True, timeout=10,
+        ).stdout.strip()
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as error:
+        raise RuntimeError("Unable to restart Z-Wave JS Server") from error
+    if status != "active":
+        raise RuntimeError("Z-Wave JS Server did not become active")
+    return {"service": ZWAVE_JS_SERVICE, "status": status}
 
 
 def read_env(path: Path) -> dict[str, str]:
@@ -614,7 +633,18 @@ class ZwaveInclusionJob:
                 if self._stop_requested:
                     self._finish("cancelled", "cancelled", "Inclusion was cancelled")
         elif source == "node" and self.node_id is not None and message.get("nodeId") == self.node_id:
-            if event == "interview progress":
+            if event in {"interview failed", "interview error"}:
+                reason = message.get("error") or message.get("message") or "The device reported a temporary interview error"
+                # Z-Wave JS can emit a transient interview failure before the
+                # security bootstrap retries and the node becomes ready. Keep
+                # listening so a later ready event can complete the job.
+                self._update(
+                    status="interviewing",
+                    phase="interviewing",
+                    message="Device interview reported an error; waiting for retry",
+                    error=str(reason),
+                )
+            elif event == "interview progress":
                 progress = message.get("progress")
                 if isinstance(progress, (int, float)):
                     value = max(0, min(100, round(progress * 100 if progress <= 1 else progress)))
@@ -1091,6 +1121,7 @@ READING_COMMAND_CLASSES = {
     "sensor-binary": {48},
     "identity": {114},
     "version": {134},
+    "configuration": {112},
 }
 
 
@@ -1106,11 +1137,38 @@ def safe_device_reading(value: dict) -> dict | None:
     label = metadata.get("label") or value.get("propertyKey") or value.get("property")
     if not isinstance(label, str):
         return None
-    return {
+    result = {
         "label": label[:80],
         "value": shown,
         "state": state_label if isinstance(state_label, str) else None,
     }
+    if "propertyKey" in value and isinstance(value.get("propertyKey"), (int, str)):
+        result["property_key"] = value.get("propertyKey")
+    if value.get("commandClass") == 112:
+        parameter = value.get("property")
+        if isinstance(parameter, bool) or not isinstance(parameter, int):
+            return None
+        result["parameter"] = parameter
+        if not isinstance(result["label"], str) or not result["label"].strip():
+            result["label"] = f"Parameter {parameter}"
+        result["writeable"] = metadata.get("writeable") is not False
+        for source, target in (("min", "min"), ("max", "max"), ("step", "step"), ("default", "default")):
+            candidate = metadata.get(source)
+            if isinstance(candidate, (int, float)) and not isinstance(candidate, bool):
+                result[target] = candidate
+        states = metadata.get("states") or {}
+        if isinstance(states, dict) and 0 < len(states) <= 16:
+            options = []
+            for key, label in states.items():
+                try:
+                    option_value = int(key)
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(label, str):
+                    options.append({"value": option_value, "label": label[:80]})
+            if options:
+                result["options"] = options
+    return result
 
 
 def device_features(node: dict, command_classes: set[str]) -> list[dict]:
@@ -1125,7 +1183,8 @@ def device_features(node: dict, command_classes: set[str]) -> list[dict]:
             if reading is None:
                 continue
             bucket = readings_by_feature.setdefault(feature_id, [])
-            if len(bucket) < 8:
+            limit = 40 if feature_id == "configuration" else 8
+            if len(bucket) < limit:
                 bucket.append(reading)
     features = []
     for class_name, feature_id, title, kind in FEATURE_ORDER:
@@ -1833,6 +1892,46 @@ def add_lock_user(node_id: int, payload: dict, command_classes: list[str]) -> di
     return {"user_id": user_id, "name": name, "method": method, "active": True}
 
 
+def set_zwave_configuration(node_id: int, parameter: object, value: object, readings: list[dict] | None = None, property_key: object = None) -> dict:
+    try:
+        parameter_id = int(parameter)
+    except (TypeError, ValueError) as error:
+        raise ValueError("Configuration parameter must be an integer") from error
+    if parameter_id < 0 or parameter_id > 65535:
+        raise ValueError("Configuration parameter is out of range")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("Configuration value must be an integer")
+    if isinstance(value, float) and not value.is_integer():
+        raise ValueError("Configuration value must be an integer")
+    numeric = int(value)
+    try:
+        key = None if property_key is None else int(property_key)
+    except (TypeError, ValueError) as error:
+        raise ValueError("Configuration property key must be an integer") from error
+    known = next((item for item in (readings or []) if item.get("parameter") == parameter_id and item.get("property_key") == key), None)
+    if readings and known is None:
+        raise ValueError("Unknown configuration parameter")
+    if known and known.get("writeable") is False:
+        raise ValueError("This configuration parameter is read-only")
+    minimum = known.get("min") if known else None
+    maximum = known.get("max") if known else None
+    if isinstance(minimum, (int, float)) and not isinstance(minimum, bool) and numeric < minimum:
+        raise ValueError("Configuration value is below the minimum")
+    if isinstance(maximum, (int, float)) and not isinstance(maximum, bool) and numeric > maximum:
+        raise ValueError("Configuration value is above the maximum")
+    result = zwave_command(
+        "node.set_value",
+        {
+            "nodeId": node_id,
+            "valueId": {"commandClass": 112, "endpoint": 0, "property": parameter_id, **({} if key is None else {"propertyKey": key})},
+            "value": numeric,
+        },
+        timeout=30,
+    )
+    append_device_log(node_id, "command", f"Configuration parameter {parameter_id} updated")
+    return {"node_id": node_id, "parameter": parameter_id, "value": numeric, "accepted": True, "result": result}
+
+
 def set_zwave_lock(node_id: int, locked: bool) -> dict:
     action = "lock" if locked else "unlock"
     _reported_lock.pop(node_id, None)
@@ -2320,6 +2419,15 @@ class Handler(SimpleHTTPRequestHandler):
         except (ValueError, json.JSONDecodeError) as error:
             self.send_error_json(HTTPStatus.BAD_REQUEST, str(error))
             return
+        if path == "/api/station/system/zwave-js-server/restart":
+            try:
+                result = restart_zwave_js_server()
+            except RuntimeError as error:
+                self.log_error("Z-Wave JS Server restart failed: %s", error)
+                self.send_error_json(HTTPStatus.BAD_GATEWAY, str(error))
+            else:
+                self.send_json(result)
+            return
         if path == "/api/station/zwave/inclusion/start":
             try:
                 job = start_zwave_inclusion(
@@ -2474,6 +2582,29 @@ class Handler(SimpleHTTPRequestHandler):
             except Exception as error:
                 self.send_error_json(HTTPStatus.BAD_GATEWAY, "Unable to update user state")
                 self.log_error("update user state failed: %s", error)
+            else:
+                self.send_json(result, HTTPStatus.ACCEPTED)
+            return
+        if match := re.fullmatch(r"/api/station/zwave/node/(\d+)/configuration", path):
+            node_id = int(match.group(1))
+            try:
+                network = zwave_network_state() or {}
+                device = next((item for item in network.get("devices", []) if item.get("node_id") == node_id), None)
+                if device is None:
+                    self.send_error_json(HTTPStatus.NOT_FOUND, "Z-Wave node not found")
+                    return
+                if "Configuration" not in (device.get("command_classes") or []):
+                    self.send_error_json(HTTPStatus.CONFLICT, "This device does not expose Configuration CC")
+                    return
+                readings = next((feature.get("readings") or [] for feature in device.get("features") or [] if feature.get("id") == "configuration"), [])
+                result = set_zwave_configuration(node_id, payload.get("parameter"), payload.get("value"), readings, payload.get("property_key"))
+            except ValueError as error:
+                self.send_error_json(HTTPStatus.BAD_REQUEST, str(error))
+            except RuntimeError as error:
+                self.send_error_json(HTTPStatus.BAD_GATEWAY, str(error))
+            except Exception as error:
+                self.send_error_json(HTTPStatus.BAD_GATEWAY, "Unable to update configuration")
+                self.log_error("configuration update failed: %s", error)
             else:
                 self.send_json(result, HTTPStatus.ACCEPTED)
             return
