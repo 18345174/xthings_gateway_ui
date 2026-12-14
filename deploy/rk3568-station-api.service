@@ -1,0 +1,21 @@
+[Unit]
+Description=Xthings Station UI and API
+After=network-online.target homeassistant-core.service zwave-js-server.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/opt/xthings-station
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONPATH=/opt/xthings-station/pydeps
+Environment=STATION_HA_ENV_FILE=/opt/xthings-station/secrets/home-assistant-poc.env
+Environment=STATION_UI_DIR=/opt/xthings-station/station-ui
+Environment=STATION_PORT=4180
+ExecStart=/usr/bin/python3 /opt/xthings-station/station-api.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,26 @@
+[Unit]
+Description=Xthings Station Matter.js controller
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/xthings-station/matter
+Environment=HOME=/opt/xthings-station/data/matter-home
+Environment=PATH=/opt/xthings-station/runtime/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/opt/xthings-station/runtime/node/bin/node /opt/xthings-station/matter/node_modules/@matter/nodejs-shell/dist/esm/app.js 1 controller --netInterface=enP3p49s0 --webSocketInterface --webSocketPort=5580 --logfile=/opt/xthings-station/data/logs/matter-shell.log
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=20
+StandardInput=null
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/xthings-station/data
+
+[Install]
+WantedBy=multi-user.target
+

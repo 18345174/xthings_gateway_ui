@@ -1,0 +1,2539 @@
+#!/usr/bin/env python3
+"""Small same-origin API/BFF for the Xthings Station POC UI."""
+
+from __future__ import annotations
+
+import calendar
+import json
+import gzip
+import mimetypes
+import os
+import re
+import socket
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from dataclasses import dataclass
+from http import HTTPStatus
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import websocket
+
+
+HA_BASE = "http://127.0.0.1:8123"
+HA_WS = "ws://127.0.0.1:8123/api/websocket"
+MATTER_HOST = "127.0.0.1"
+MATTER_PORT = 5580
+ZWAVE_HOST = "127.0.0.1"
+ZWAVE_PORT = 3000
+ZWAVE_WS = f"ws://{ZWAVE_HOST}:{ZWAVE_PORT}"
+ZWAVE_SETTINGS_FILE = Path(
+    os.getenv(
+        "STATION_ZWAVE_SETTINGS_FILE",
+        "/opt/xthings-station/data/zwave/settings.json",
+    )
+)
+ZWAVE_OPTIONS_FILE = Path(
+    os.getenv(
+        "STATION_ZWAVE_OPTIONS_FILE",
+        "/var/lib/zwave-js-server/options.js",
+    )
+)
+USER_METADATA_FILE = Path("/opt/xthings-station/data/zwave/user-metadata.json")
+DIAGNOSTIC_EVENT_FILE = Path("/opt/xthings-station/data/zwave/notification-diagnostic.jsonl")
+_fingerprint_learn = {}
+DEVICE_LOG_FILE = Path(
+    os.getenv(
+        "STATION_ZWAVE_LOG_FILE",
+        "/opt/xthings-station/data/zwave/device-log.jsonl",
+    )
+)
+S2_KEY_NAMES = ("S2_AccessControl", "S2_Authenticated", "S2_Unauthenticated")
+UI_DIR = Path(os.getenv("STATION_UI_DIR", "/opt/xthings-station/station-ui"))
+ENV_FILE = Path(
+    os.getenv(
+        "STATION_HA_ENV_FILE",
+        "/opt/xthings-station/secrets/home-assistant-poc.env",
+    )
+)
+PORT = int(os.getenv("STATION_PORT", "4180"))
+STARTED_AT = time.monotonic()
+ZWAVE_INCLUSION_TIMEOUT = int(os.getenv("STATION_ZWAVE_INCLUSION_TIMEOUT", "300"))
+
+
+def read_env(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for line in path.read_text().splitlines():
+        if "=" in line and not line.lstrip().startswith("#"):
+            key, value = line.split("=", 1)
+            values[key] = value
+    return values
+
+
+@dataclass
+class HAState:
+    access_token: str
+    refresh_token: str
+    client_id: str
+
+
+class HomeAssistant:
+    def __init__(self) -> None:
+        env = read_env(ENV_FILE)
+        self.state = HAState(
+            access_token=env["HA_POC_ACCESS_TOKEN"],
+            refresh_token=env["HA_POC_REFRESH_TOKEN"],
+            client_id=env.get("HA_POC_CLIENT_ID", "http://127.0.0.1:8123/"),
+        )
+        self._token_lock = threading.Lock()
+        self._stream_lock = threading.RLock()
+        self._stream_cache: dict[str, tuple[str, float]] = {}
+
+    def _form_request(self, path: str, data: dict[str, str]) -> dict:
+        encoded = urllib.parse.urlencode(data).encode()
+        request = urllib.request.Request(
+            HA_BASE + path,
+            data=encoded,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=15) as response:
+            return json.loads(response.read() or b"{}")
+
+    def refresh_access_token(self) -> None:
+        with self._token_lock:
+            result = self._form_request(
+                "/auth/token",
+                {
+                    "grant_type": "refresh_token",
+                    "refresh_token": self.state.refresh_token,
+                    "client_id": self.state.client_id,
+                },
+            )
+            self.state.access_token = result["access_token"]
+            if result.get("refresh_token"):
+                self.state.refresh_token = result["refresh_token"]
+            values = read_env(ENV_FILE)
+            values["HA_POC_ACCESS_TOKEN"] = self.state.access_token
+            values["HA_POC_REFRESH_TOKEN"] = self.state.refresh_token
+            ENV_FILE.write_text(
+                "\n".join(f"{key}={value}" for key, value in values.items()) + "\n"
+            )
+            ENV_FILE.chmod(0o600)
+
+    def request(
+        self,
+        path: str,
+        *,
+        method: str = "GET",
+        payload: dict | None = None,
+        retry: bool = True,
+    ) -> bytes:
+        headers = {"Authorization": f"Bearer {self.state.access_token}"}
+        data = None
+        if payload is not None:
+            data = json.dumps(payload).encode()
+            headers["Content-Type"] = "application/json"
+        request = urllib.request.Request(
+            HA_BASE + path,
+            data=data,
+            headers=headers,
+            method=method,
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return response.read()
+        except urllib.error.HTTPError as error:
+            if error.code == HTTPStatus.UNAUTHORIZED and retry:
+                self.refresh_access_token()
+                return self.request(path, method=method, payload=payload, retry=False)
+            raise
+
+    def states(self) -> list[dict]:
+        return json.loads(self.request("/api/states"))
+
+    def config(self) -> dict:
+        return json.loads(self.request("/api/config"))
+
+    def snapshot(self, entity_id: str) -> bytes:
+        transient_errors = {
+            HTTPStatus.NOT_FOUND,
+            HTTPStatus.INTERNAL_SERVER_ERROR,
+            HTTPStatus.BAD_GATEWAY,
+            HTTPStatus.SERVICE_UNAVAILABLE,
+            HTTPStatus.GATEWAY_TIMEOUT,
+        }
+        for attempt in range(6):
+            try:
+                return self.request(f"/api/camera_proxy/{urllib.parse.quote(entity_id)}")
+            except urllib.error.HTTPError as error:
+                if error.code not in transient_errors or attempt == 5:
+                    raise
+                time.sleep(1.5)
+        raise RuntimeError("Camera snapshot retry loop ended unexpectedly")
+
+    def hls_url(self, entity_id: str, *, retry: bool = True) -> str:
+        cache_key = entity_id
+        now = time.monotonic()
+        with self._stream_lock:
+            cached = self._stream_cache.get(cache_key)
+            if cached and cached[1] > now:
+                return cached[0]
+
+            ws = websocket.create_connection(HA_WS, timeout=15)
+            try:
+                initial = json.loads(ws.recv())
+                if initial.get("type") != "auth_required":
+                    raise RuntimeError("Unexpected Home Assistant WebSocket handshake")
+                ws.send(
+                    json.dumps(
+                        {
+                            "type": "auth",
+                            "access_token": self.state.access_token,
+                        }
+                    )
+                )
+                auth = json.loads(ws.recv())
+                if auth.get("type") == "auth_invalid":
+                    self.refresh_access_token()
+                    ws.close()
+                    if retry:
+                        return self.hls_url(entity_id, retry=False)
+                    raise PermissionError("Home Assistant access token expired")
+                if auth.get("type") != "auth_ok":
+                    raise RuntimeError("Home Assistant WebSocket authentication failed")
+                ws.send(
+                    json.dumps(
+                        {
+                            "id": 1,
+                            "type": "camera/stream",
+                            "entity_id": entity_id,
+                            "format": "hls",
+                        }
+                    )
+                )
+                result = json.loads(ws.recv())
+                if result.get("id") != 1 or not result.get("success"):
+                    raise RuntimeError(
+                        f"Home Assistant could not open stream: {result.get('error')}"
+                    )
+                upstream = result["result"]["url"]
+                prefix = "/api/hls/"
+                proxied = "/api/station/ha-hls/" + (upstream[len(prefix):] if upstream.startswith(prefix) else upstream)
+                self._stream_cache[cache_key] = (proxied, now + 120)
+                return proxied
+            finally:
+                ws.close()
+
+
+HA = HomeAssistant()
+
+
+def timestamp() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S%z")
+
+
+class ZwaveInclusionJob:
+    """Owns one Z-Wave JS WebSocket connection during inclusion or exclusion."""
+
+    terminal_states = {"completed", "failed", "cancelled"}
+
+    def __init__(
+        self,
+        name: str,
+        area: str,
+        security_mode: str,
+        operation: str = "inclusion",
+        pairing_mode: str = "classic",
+        qr_code: str = "",
+    ) -> None:
+        self.id = uuid.uuid4().hex
+        self.operation = operation
+        self.pairing_mode = pairing_mode
+        self.qr_code = qr_code
+        self.name = name
+        self.area = area
+        self.security_mode = security_mode
+        self.status = "starting"
+        self.phase = "connecting"
+        self.message = "Connecting to the Z-Wave controller"
+        self.node_id: int | None = None
+        self.device_class: str | None = None
+        self.transport: str | None = None
+        self.command_classes: list[str] = []
+        self.capabilities: list[str] = []
+        self.interview_progress = 0
+        self.requested_security_classes: list[int] = []
+        self.dsk: str | None = None
+        self.error: str | None = None
+        self.created_at = timestamp()
+        self.updated_at = self.created_at
+        self._lock = threading.RLock()
+        self._send_lock = threading.Lock()
+        self._stop_requested = False
+        self._ws = None
+        self._thread = threading.Thread(
+            target=self._run,
+            name=f"zwave-inclusion-{self.id[:8]}",
+            daemon=True,
+        )
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def _update(self, *, status: str | None = None, phase: str | None = None, **values) -> None:
+        with self._lock:
+            if status is not None:
+                self.status = status
+            if phase is not None:
+                self.phase = phase
+            for key, value in values.items():
+                setattr(self, key, value)
+            self.updated_at = timestamp()
+
+    def public_state(self) -> dict:
+        with self._lock:
+            return {
+                "id": self.id,
+                "protocol": "Z-Wave",
+                "operation": self.operation,
+                "pairing_mode": self.pairing_mode,
+                "status": self.status,
+                "phase": self.phase,
+                "message": self.message,
+                "node_id": self.node_id,
+                "name": self.name,
+                "area": self.area,
+                "security_mode": self.security_mode,
+                "device_class": self.device_class,
+                "transport": self.transport,
+                "command_classes": list(self.command_classes),
+                "capabilities": list(self.capabilities),
+                "interview_progress": self.interview_progress,
+                "requested_security_classes": list(self.requested_security_classes),
+                "dsk": self.dsk,
+                "error": self.error,
+                "created_at": self.created_at,
+                "updated_at": self.updated_at,
+            }
+
+    def _send(self, payload: dict) -> None:
+        with self._lock:
+            ws = self._ws
+        if ws is None:
+            raise RuntimeError("Z-Wave inclusion connection is not available")
+        with self._send_lock:
+            ws.send(json.dumps(payload))
+
+    def _finish(self, status: str, phase: str, message: str, error: str | None = None) -> None:
+        self._update(status=status, phase=phase, message=message, error=error)
+
+    @staticmethod
+    def _result_error(message: dict, fallback: str) -> str:
+        return (
+            message.get("zwaveErrorMessage")
+            or message.get("message")
+            or message.get("errorCode")
+            or fallback
+        )
+
+    def cancel(self) -> dict:
+        with self._lock:
+            if self.status in self.terminal_states:
+                return self.public_state()
+            self._stop_requested = True
+            self.status = "cancelling"
+            self.phase = "cancelling"
+            self.message = (
+                "Stopping controller exclusion"
+                if self.operation == "exclusion"
+                else "Stopping controller inclusion"
+            )
+            self.updated_at = timestamp()
+        if (
+            self.operation == "inclusion"
+            and self.pairing_mode == "smart_start"
+            and self.node_id is None
+            and self.dsk
+        ):
+            command = "controller.unprovision_smart_start_node"
+            command_payload = {"dskOrNodeId": self.dsk}
+        else:
+            command = (
+                "controller.stop_exclusion"
+                if self.operation == "exclusion"
+                else "controller.stop_inclusion"
+            )
+            command_payload = {}
+        try:
+            self._send(
+                {
+                    "messageId": f"stop-{uuid.uuid4().hex}",
+                    "command": command,
+                    **command_payload,
+                }
+            )
+        except Exception:
+            self._finish(
+                "cancelled",
+                "cancelled",
+                "Exclusion was cancelled" if self.operation == "exclusion" else "Inclusion was cancelled",
+            )
+        return self.public_state()
+
+    def submit_pin(self, pin: str) -> dict:
+        if not re.fullmatch(r"\d{5}", pin):
+            raise ValueError("The device PIN must contain exactly five digits")
+        with self._lock:
+            if self.status != "pin_required":
+                raise RuntimeError("The controller is not waiting for a device PIN")
+            self.status = "authenticating"
+            self.phase = "authenticating"
+            self.message = "Verifying the device PIN with Security S2"
+            self.updated_at = timestamp()
+        self._send(
+            {
+                "messageId": f"pin-{uuid.uuid4().hex}",
+                "command": "controller.validate_dsk_and_enter_pin",
+                "pin": pin,
+            }
+        )
+        return self.public_state()
+
+    def _describe_node(self, node: dict) -> None:
+        endpoint = (node.get("endpoints") or [{}])[0]
+        device_class = endpoint.get("deviceClass") or {}
+        generic = (device_class.get("generic") or {}).get("label") or "Unknown device"
+        specific = (device_class.get("specific") or {}).get("label") or ""
+        command_classes = sorted(
+            {
+                item.get("name", "")
+                for item in endpoint.get("commandClasses") or []
+                if item.get("name")
+            }
+        )
+        generic_capabilities = {
+            "Binary Switch": ["On / Off", "Network availability"],
+            "Thermostat": ["Climate mode", "Target temperature", "Current temperature"],
+            "Entry Control": ["Lock state", "Access control", "Battery"],
+            "Binary Sensor": ["Sensor state", "Battery", "Device health"],
+            "Multilevel Sensor": ["Sensor reading", "Battery", "Device health"],
+            "Notification Sensor": ["Notifications", "Battery", "Device health"],
+        }
+        capabilities = generic_capabilities.get(
+            generic,
+            ["Paired node", "Live state", "Network availability"],
+        )
+        self._update(
+            device_class=" / ".join(item for item in (generic, specific) if item),
+            transport="Long Range" if int(node.get("nodeId", 0)) > 255 else "Z-Wave Plus",
+            command_classes=command_classes,
+            capabilities=capabilities,
+        )
+
+    def _set_node_metadata(self) -> None:
+        # A second connection keeps the inclusion listener responsive. Both
+        # commands update controller-owned metadata without waking a sleeping
+        # battery device.
+        commands = [
+            (
+                "node.set_name",
+                {
+                    "nodeId": self.node_id,
+                    "name": self.name[:80],
+                    "updateCC": False,
+                },
+            ),
+            (
+                "node.set_location",
+                {
+                    "nodeId": self.node_id,
+                    "location": self.area[:80],
+                    "updateCC": False,
+                },
+            ),
+        ]
+        ws = None
+        try:
+            ws = websocket.create_connection(ZWAVE_WS, timeout=8)
+            version = json.loads(ws.recv())
+            ws.send(
+                json.dumps(
+                    {
+                        "messageId": "metadata-init",
+                        "command": "initialize",
+                        "schemaVersion": version["maxSchemaVersion"],
+                    }
+                )
+            )
+            while True:
+                message = json.loads(ws.recv())
+                if message.get("type") == "result" and message.get("messageId") == "metadata-init":
+                    if not message.get("success"):
+                        return
+                    break
+            for command, values in commands:
+                message_id = f"metadata-{command}"
+                ws.send(
+                    json.dumps(
+                        {
+                            "messageId": message_id,
+                            "command": command,
+                            **values,
+                        }
+                    )
+                )
+                while True:
+                    message = json.loads(ws.recv())
+                    if (
+                        message.get("type") == "result"
+                        and message.get("messageId") == message_id
+                    ):
+                        break
+        except Exception as error:
+            print(f"Z-Wave node metadata update failed: {error}")
+        finally:
+            if ws is not None:
+                ws.close()
+
+    def _handle_event(self, message: dict) -> None:
+        if self.status in self.terminal_states:
+            return
+        payload = message.get("event")
+        if isinstance(payload, dict):
+            message = payload
+        source = message.get("source")
+        event = message.get("event")
+        if source == "controller":
+            if self.operation == "exclusion":
+                if event == "exclusion started":
+                    self._update(
+                        status="excluding",
+                        phase="excluding",
+                        message="Controller is listening to remove an old Z-Wave network association",
+                    )
+                elif event == "node found":
+                    node = message.get("node") or {}
+                    self._update(
+                        status="device_found",
+                        phase="device_found",
+                        message="A device has announced itself for exclusion",
+                        node_id=node.get("nodeId") or node.get("id"),
+                    )
+                elif event == "node removed":
+                    node = message.get("node") or {}
+                    removed_node_id = node.get("nodeId") or node.get("id") or self.node_id
+                    if isinstance(removed_node_id, int):
+                        clear_removed_node_data(removed_node_id)
+                    self._update(
+                        status="completed",
+                        phase="completed",
+                        message="The device left its previous Z-Wave network and is ready to be included again",
+                        node_id=node.get("nodeId") or node.get("id"),
+                    )
+                elif event in {"exclusion failed", "exclusion aborted"}:
+                    self._finish(
+                        "failed",
+                        "exclusion_failed",
+                        "The controller could not remove the device's old network association",
+                        event.replace("_", " "),
+                    )
+                elif event == "exclusion stopped" and self.node_id is None:
+                    if self._stop_requested:
+                        self._finish("cancelled", "cancelled", "Exclusion was cancelled")
+                return
+            if event == "inclusion started":
+                self._update(
+                    status="listening",
+                    phase="listening",
+                    message="Controller is listening for a device",
+                )
+            elif event == "grant security classes":
+                requested = message.get("requested") or {}
+                classes = [
+                    int(value)
+                    for value in requested.get("securityClasses", [])
+                    if isinstance(value, (int, str)) and str(value).lstrip("-").isdigit()
+                ]
+                self._update(
+                    status="authenticating",
+                    phase="granting_security",
+                    message="Granting the security classes requested by the device",
+                    requested_security_classes=classes,
+                )
+                self._send(
+                    {
+                        "messageId": f"grant-{uuid.uuid4().hex}",
+                        "command": "controller.grant_security_classes",
+                        "inclusionGrant": {
+                            "securityClasses": classes,
+                            "clientSideAuth": bool(requested.get("clientSideAuth")),
+                        },
+                    }
+                )
+            elif event == "validate dsk and enter pin":
+                self._update(
+                    status="pin_required",
+                    phase="pin_required",
+                    message="Enter the five-digit PIN printed on the device",
+                    dsk=message.get("dsk"),
+                )
+            elif event == "node found":
+                node = message.get("node") or {}
+                self._update(
+                    status="device_found",
+                    phase="device_found",
+                    message="A device has announced itself to the controller",
+                    node_id=node.get("nodeId") or node.get("id"),
+                )
+            elif event == "node added":
+                node = message.get("node") or {}
+                node_id = node.get("nodeId") or node.get("id")
+                self._update(
+                    status="interviewing",
+                    phase="interviewing",
+                    message="Device joined; reading its capabilities",
+                    node_id=node_id,
+                )
+                self._describe_node(node)
+            elif event in {"inclusion failed", "inclusion aborted"}:
+                self._finish(
+                    "failed",
+                    "inclusion_failed",
+                    "The controller could not include the device",
+                    event.replace("_", " "),
+                )
+            elif event == "inclusion stopped" and self.node_id is None:
+                # Z-Wave JS emits this when Add Node mode ends, including just
+                # before "node found" and the S2 DSK prompt. Only a user cancel
+                # is final here; otherwise keep waiting for the device events.
+                if self._stop_requested:
+                    self._finish("cancelled", "cancelled", "Inclusion was cancelled")
+        elif source == "node" and self.node_id is not None and message.get("nodeId") == self.node_id:
+            if event == "interview progress":
+                progress = message.get("progress")
+                if isinstance(progress, (int, float)):
+                    value = max(0, min(100, round(progress * 100 if progress <= 1 else progress)))
+                    self._update(
+                        interview_progress=value,
+                        message=f"Reading device capabilities · {value}%",
+                    )
+            elif event == "ready":
+                node_state = message.get("nodeState") or {}
+                self._describe_node(node_state)
+                self._update(
+                    status="finalizing",
+                    phase="saving_profile",
+                    message="Interview complete; saving the device name and Area",
+                    interview_progress=100,
+                )
+                self._set_node_metadata()
+                self._finish(
+                    "completed",
+                    "completed",
+                    "Device interview completed and its control profile is ready",
+                )
+
+    def _run(self) -> None:
+        ws = None
+        try:
+            ws = websocket.create_connection(ZWAVE_WS, timeout=10)
+            with self._lock:
+                self._ws = ws
+            hello = json.loads(ws.recv())
+            if hello.get("type") != "version":
+                raise RuntimeError("Unexpected Z-Wave JS server handshake")
+            self._send(
+                {
+                    "messageId": "inclusion-initialize",
+                    "command": "initialize",
+                    "schemaVersion": hello["maxSchemaVersion"],
+                }
+            )
+            while True:
+                message = json.loads(ws.recv())
+                if message.get("type") == "result" and message.get("messageId") == "inclusion-initialize":
+                    if not message.get("success"):
+                        raise RuntimeError("Z-Wave JS schema initialization failed")
+                    break
+            if self._stop_requested:
+                self._finish(
+                    "cancelled",
+                    "cancelled",
+                    "Exclusion was cancelled" if self.operation == "exclusion" else "Inclusion was cancelled",
+                )
+                return
+            self._send(
+                {
+                    "messageId": "inclusion-listen",
+                    "command": "start_listening",
+                }
+            )
+            while True:
+                message = json.loads(ws.recv())
+                if message.get("type") == "result" and message.get("messageId") == "inclusion-listen":
+                    if not message.get("success"):
+                        raise RuntimeError("Z-Wave JS listening state request failed")
+                    break
+            if self._stop_requested:
+                self._finish(
+                    "cancelled",
+                    "cancelled",
+                    "Exclusion was cancelled" if self.operation == "exclusion" else "Inclusion was cancelled",
+                )
+                return
+            if self.operation == "inclusion" and self.pairing_mode == "smart_start":
+                self._run_smart_start(ws)
+                return
+            if self.operation == "exclusion":
+                self._update(
+                    status="excluding",
+                    phase="excluding",
+                    message="Controller is listening to remove an old Z-Wave network association",
+                )
+                self._send(
+                    {
+                        "messageId": "begin-exclusion",
+                        "command": "controller.begin_exclusion",
+                    }
+                )
+            else:
+                strategy = 0 if self.security_mode == "s2" else 3 if self.security_mode == "s0" else 2
+                self._update(
+                    status="listening",
+                    phase="listening",
+                    message="Controller is listening for a device",
+                )
+                self._send(
+                    {
+                        "messageId": "begin-inclusion",
+                        "command": "controller.begin_inclusion",
+                        "options": {"strategy": strategy},
+                    }
+                )
+            deadline = time.monotonic() + ZWAVE_INCLUSION_TIMEOUT
+            ws.settimeout(2)
+            while time.monotonic() < deadline:
+                if self.status in self.terminal_states:
+                    return
+                try:
+                    message = json.loads(ws.recv())
+                except websocket.WebSocketTimeoutException:
+                    continue
+                if message.get("type") == "result":
+                    if message.get("messageId") in {"begin-inclusion", "begin-exclusion"}:
+                        if not message.get("success") and self.node_id is None:
+                            action = "exclusion" if self.operation == "exclusion" else "inclusion"
+                            raise RuntimeError(
+                                self._result_error(
+                                    message,
+                                    f"The controller rejected the {action} request",
+                                )
+                            )
+                    elif str(message.get("messageId", "")).startswith("stop-"):
+                        if message.get("success"):
+                            self._finish(
+                                "cancelled",
+                                "cancelled",
+                                "Exclusion was cancelled" if self.operation == "exclusion" else "Inclusion was cancelled",
+                            )
+                        else:
+                            raise RuntimeError(
+                                self._result_error(
+                                    message,
+                                    "The controller could not stop exclusion"
+                                    if self.operation == "exclusion"
+                                    else "The controller could not stop inclusion",
+                                )
+                            )
+                    continue
+                if message.get("type") == "event":
+                    self._handle_event(message)
+            if self.status not in self.terminal_states:
+                if self.node_id is None and self._stop_requested:
+                    self._finish(
+                        "cancelled",
+                        "cancelled",
+                        "Exclusion was cancelled" if self.operation == "exclusion" else "Inclusion was cancelled",
+                    )
+                elif self.node_id is None:
+                    self._finish(
+                        "failed",
+                        "timeout",
+                        (
+                            "No device entered exclusion mode before the timeout"
+                            if self.operation == "exclusion"
+                            else "No device entered inclusion mode before the timeout"
+                        ),
+                    )
+                else:
+                    self._finish(
+                        "failed",
+                        "interview_timeout",
+                        "The device joined, but its capability interview did not finish",
+                    )
+        except Exception as error:
+            if self._stop_requested:
+                self._finish(
+                    "cancelled",
+                    "cancelled",
+                    "Exclusion was cancelled" if self.operation == "exclusion" else "Inclusion was cancelled",
+                )
+            else:
+                self._finish(
+                    "failed",
+                    "controller_error",
+                    (
+                        "Z-Wave exclusion failed"
+                        if self.operation == "exclusion"
+                        else "Z-Wave inclusion failed"
+                    ),
+                    str(error),
+                )
+            print(f"Z-Wave inclusion job {self.id} failed: {error}")
+        finally:
+            with self._lock:
+                self._ws = None
+            if ws is not None:
+                ws.close()
+
+    def _run_smart_start(self, ws: websocket.WebSocket) -> None:
+        self._update(
+            status="starting",
+            phase="smart_start_provisioning",
+            message="Registering the SmartStart QR code with the controller",
+        )
+        self._send(
+            {
+                "messageId": "provision-smart-start",
+                "command": "controller.provision_smart_start_node",
+                "entry": self.qr_code,
+            }
+        )
+        while True:
+            message = json.loads(ws.recv())
+            if (
+                message.get("type") == "result"
+                and message.get("messageId") == "provision-smart-start"
+            ):
+                if not message.get("success"):
+                    raise RuntimeError(
+                        self._result_error(
+                            message,
+                            "Z-Wave JS rejected the SmartStart QR code",
+                        )
+                    )
+                break
+        self._send(
+            {
+                "messageId": "smart-start-entries",
+                "command": "controller.get_provisioning_entries",
+            }
+        )
+        while True:
+            message = json.loads(ws.recv())
+            if (
+                message.get("type") == "result"
+                and message.get("messageId") == "smart-start-entries"
+            ):
+                if not message.get("success"):
+                    raise RuntimeError("Could not verify the SmartStart provisioning entry")
+                entries = (message.get("result") or {}).get("entries") or []
+                if entries:
+                    self.dsk = entries[-1].get("dsk")
+                break
+        self._update(
+            status="listening",
+            phase="smart_start_listening",
+            message="SmartStart QR stored. Power-cycle or activate the device now.",
+        )
+        deadline = time.monotonic() + ZWAVE_INCLUSION_TIMEOUT
+        ws.settimeout(2)
+        while time.monotonic() < deadline:
+            if self.status in self.terminal_states:
+                return
+            try:
+                message = json.loads(ws.recv())
+            except websocket.WebSocketTimeoutException:
+                continue
+            if message.get("type") == "result":
+                if str(message.get("messageId", "")).startswith("stop-"):
+                    if message.get("success"):
+                        self._finish("cancelled", "cancelled", "SmartStart pairing was cancelled")
+                    else:
+                        raise RuntimeError(
+                            self._result_error(
+                                message,
+                                "The controller could not stop SmartStart pairing",
+                            )
+                        )
+                continue
+            if message.get("type") == "event":
+                self._handle_event(message)
+        if self.status in self.terminal_states:
+            return
+        if self._stop_requested:
+            self._finish("cancelled", "cancelled", "SmartStart pairing was cancelled")
+        elif self.node_id is None:
+            self._finish(
+                "failed",
+                "timeout",
+                "The SmartStart device did not join before the timeout",
+            )
+        else:
+            self._finish(
+                "failed",
+                "interview_timeout",
+                "The SmartStart device joined, but its capability interview did not finish",
+            )
+
+
+_zwave_job_lock = threading.Lock()
+_zwave_job: ZwaveInclusionJob | None = None
+
+
+def zwave_inclusion_state() -> dict | None:
+    with _zwave_job_lock:
+        job = _zwave_job
+    return job.public_state() if job is not None else None
+
+
+def start_zwave_inclusion(
+    name: str,
+    area: str,
+    security_mode: str,
+    *,
+    operation: str = "inclusion",
+    pairing_mode: str = "classic",
+    qr_code: str = "",
+) -> dict:
+    global _zwave_job
+    if security_mode not in {"s2", "s0", "insecure"}:
+        raise ValueError("Unsupported Z-Wave inclusion security mode")
+    if pairing_mode not in {"classic", "smart_start"}:
+        raise ValueError("Unsupported Z-Wave pairing mode")
+    if operation != "inclusion":
+        pairing_mode = "classic"
+        qr_code = ""
+    elif pairing_mode == "smart_start":
+        qr_code = "".join(qr_code.split())
+        if not re.fullmatch(r"90\d{50,510}", qr_code):
+            raise ValueError(
+                "Enter the complete SmartStart QR payload. It starts with 90 and is at least 52 digits long."
+            )
+    else:
+        qr_code = ""
+    name = name.strip()[:80] or "New Z-Wave device"
+    area = area.strip()[:80] or "Unassigned"
+    with _zwave_job_lock:
+        if _zwave_job is not None and _zwave_job.status not in ZwaveInclusionJob.terminal_states:
+            raise RuntimeError("A Z-Wave inclusion job is already running")
+        _zwave_job = ZwaveInclusionJob(
+            name=name,
+            area=area,
+            security_mode=security_mode,
+            operation=operation,
+            pairing_mode=pairing_mode,
+            qr_code=qr_code,
+        )
+        job = _zwave_job
+        job.start()
+        return job.public_state()
+
+
+def tcp_health(host: str, port: int) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=1):
+            return True
+    except OSError:
+        return False
+
+
+def http_health(url: str) -> bool:
+    try:
+        with urllib.request.urlopen(url, timeout=2) as response:
+            return response.status < 500
+    except OSError:
+        return False
+
+
+def _key_section_has(text: str, section: str, key: str) -> bool:
+    match = re.search(rf"\b{re.escape(section)}\s*:\s*\{{", text)
+    if not match:
+        return False
+    depth = 1
+    index = match.end()
+    while index < len(text) and depth:
+        if text[index] == "{":
+            depth += 1
+        elif text[index] == "}":
+            depth -= 1
+        index += 1
+    return re.search(rf"\b{re.escape(key)}\s*:", text[match.end() : index - 1]) is not None
+
+
+def security_configuration() -> dict[str, bool]:
+    """Report which security classes are configured, never the key bytes."""
+    configured = {"s0": False, "s2": False, "long_range": False}
+    try:
+        settings = json.loads(ZWAVE_SETTINGS_FILE.read_text())
+        zwave_settings = settings.get("zwave", settings)
+        keys = zwave_settings.get("securityKeys") or {}
+        long_range = zwave_settings.get("securityKeysLongRange") or {}
+        configured = {
+            "s0": bool(keys.get("S0_Legacy")),
+            "s2": any(bool(keys.get(key)) for key in S2_KEY_NAMES),
+            "long_range": any(bool(long_range.get(key)) for key in S2_KEY_NAMES),
+        }
+    except (OSError, ValueError, AttributeError):
+        configured = {"s0": False, "s2": False, "long_range": False}
+    if any(configured.values()):
+        return configured
+    try:
+        text = ZWAVE_OPTIONS_FILE.read_text()
+    except OSError:
+        return configured
+    return {
+        "s0": _key_section_has(text, "securityKeys", "S0_Legacy"),
+        "s2": any(_key_section_has(text, "securityKeys", key) for key in S2_KEY_NAMES),
+        "long_range": any(
+            _key_section_has(text, "securityKeysLongRange", key) for key in S2_KEY_NAMES
+        ),
+    }
+
+
+def node_value(node: dict, command_class: int, property_name: str):
+    for value in node.get("values") or []:
+        if (
+            isinstance(value, dict)
+            and value.get("commandClass") == command_class
+            and value.get("property") == property_name
+        ):
+            return value.get("value")
+    return None
+
+
+def lock_state_from_mode(mode: object) -> str:
+    if mode == 255:
+        return "locked"
+    if mode in {0, 1, 16, 17, 32, 33}:
+        return "unlocked"
+    return "unknown"
+
+
+def zwave_command(command: str, payload: dict, timeout: float = 12) -> dict:
+    ws = websocket.create_connection(ZWAVE_WS, timeout=timeout)
+    try:
+        hello = json.loads(ws.recv())
+        if hello.get("type") != "version":
+            raise RuntimeError("Unexpected Z-Wave JS server handshake")
+        ws.send(
+            json.dumps(
+                {
+                    "messageId": "control-init",
+                    "command": "initialize",
+                    "schemaVersion": hello["maxSchemaVersion"],
+                }
+            )
+        )
+        while True:
+            message = json.loads(ws.recv())
+            if message.get("type") == "result" and message.get("messageId") == "control-init":
+                if not message.get("success"):
+                    raise RuntimeError("Z-Wave JS schema initialization failed")
+                break
+        message_id = f"control-{uuid.uuid4().hex}"
+        ws.send(json.dumps({"messageId": message_id, "command": command, **payload}))
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            message = json.loads(ws.recv())
+            if message.get("type") == "result" and message.get("messageId") == message_id:
+                if not message.get("success"):
+                    raise RuntimeError(
+                        message.get("zwaveErrorMessage")
+                        or message.get("message")
+                        or "Z-Wave command failed"
+                    )
+                result = message.get("result")
+                return result if isinstance(result, dict) else {"result": result}
+        raise RuntimeError("Z-Wave command timed out")
+    finally:
+        ws.close()
+
+
+FEATURE_ORDER = (
+    ("Door Lock", "lock", "Lock", "lock"),
+    ("Battery", "battery", "Battery", "meter"),
+    ("Notification", "notification", "Notifications", "events"),
+    ("Binary Switch", "switch", "Switch", "switch"),
+    ("Multilevel Switch", "level", "Level", "level"),
+    ("Thermostat Mode", "thermostat", "Climate", "thermostat"),
+    ("Multilevel Sensor", "sensor", "Sensors", "meter"),
+    ("Binary Sensor", "sensor-binary", "Contact", "meter"),
+    ("User Code", "user-code", "User codes", "info"),
+    ("User Credential", "user-credential", "User credentials", "info"),
+    ("Configuration", "configuration", "Configuration", "info"),
+    ("Firmware Update Meta Data", "firmware", "Firmware update", "info"),
+    ("Manufacturer Specific", "identity", "Identity", "info"),
+    ("Version", "version", "Version", "info"),
+)
+READING_COMMAND_CLASSES = {
+    "lock": {98},
+    "battery": {128},
+    "notification": {113},
+    "switch": {37},
+    "level": {38},
+    "sensor": {49},
+    "sensor-binary": {48},
+    "identity": {114},
+    "version": {134},
+}
+
+
+def safe_device_reading(value: dict) -> dict | None:
+    shown = value.get("value")
+    if isinstance(shown, bool) or not isinstance(shown, (int, float, str)):
+        return None
+    if isinstance(shown, str) and len(shown) > 48:
+        return None
+    metadata = value.get("metadata") or {}
+    states = metadata.get("states") or {}
+    state_label = states.get(str(shown)) if isinstance(states, dict) else None
+    label = metadata.get("label") or value.get("propertyKey") or value.get("property")
+    if not isinstance(label, str):
+        return None
+    return {
+        "label": label[:80],
+        "value": shown,
+        "state": state_label if isinstance(state_label, str) else None,
+    }
+
+
+def device_features(node: dict, command_classes: set[str]) -> list[dict]:
+    readings_by_feature: dict[str, list[dict]] = {}
+    for value in node.get("values") or []:
+        if not isinstance(value, dict):
+            continue
+        for feature_id, command_ids in READING_COMMAND_CLASSES.items():
+            if value.get("commandClass") not in command_ids:
+                continue
+            reading = safe_device_reading(value)
+            if reading is None:
+                continue
+            bucket = readings_by_feature.setdefault(feature_id, [])
+            if len(bucket) < 8:
+                bucket.append(reading)
+    features = []
+    for class_name, feature_id, title, kind in FEATURE_ORDER:
+        if class_name not in command_classes:
+            continue
+        features.append(
+            {
+                "id": feature_id,
+                "title": title,
+                "kind": kind,
+                "command_class": class_name,
+                "readings": readings_by_feature.get(feature_id, []),
+            }
+        )
+    return features
+
+
+def numeric_stat(statistics: dict, key: str):
+    value = statistics.get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value
+
+
+_DEVICE_LOG_LOCK = threading.Lock()
+_reported_lock = {}
+_command_until = {}
+def ha_lock_log(event_label: str) -> str:
+    return f"fired Notification CC 'notification' event 'Access Control': '{event_label}'"
+
+
+ACCESS_CONTROL_EVENTS = {
+    1: ("lock", ha_lock_log("Manual lock operation")),
+    2: ("unlock", ha_lock_log("Manual unlock operation")),
+    3: ("lock", ha_lock_log("RF lock operation")),
+    4: ("unlock", ha_lock_log("RF unlock operation")),
+    5: ("lock", ha_lock_log("Keypad lock operation")),
+    6: ("unlock", ha_lock_log("Keypad unlock operation")),
+    7: ("alert", ha_lock_log("Manual not fully locked operation")),
+    8: ("alert", ha_lock_log("RF not fully locked operation")),
+    9: ("lock", ha_lock_log("Auto lock locked operation")),
+    10: ("alert", ha_lock_log("Auto lock not fully locked operation")),
+    11: ("alert", ha_lock_log("Lock jammed")),
+    12: ("event", ha_lock_log("All user codes deleted")),
+    13: ("event", ha_lock_log("Single user code deleted")),
+    14: ("event", ha_lock_log("New user code added")),
+    15: ("alert", ha_lock_log("Duplicate user code rejected")),
+    0x23: ("lock", ha_lock_log("Credential lock operation")),
+    0x24: ("unlock", ha_lock_log("Credential unlock operation")),
+    0x2F: ("alert", ha_lock_log("Credential access denied")),
+    0x30: ("alert", ha_lock_log("Credential schedule inactive")),
+    0x31: ("alert", ha_lock_log("Credential entry incomplete")),
+    0x32: ("alert", ha_lock_log("Invalid credential used")),
+}
+
+
+def clear_removed_node_data(node_id: int) -> None:
+    """Remove Station-owned history and credential metadata after Z-Wave exclusion."""
+    _pending_credential_usage.pop(node_id, None)
+    _fingerprint_learn.pop(node_id, None)
+    try:
+        data = json.loads(USER_METADATA_FILE.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and str(node_id) in data:
+            data.pop(str(node_id), None)
+            USER_METADATA_FILE.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    except (OSError, json.JSONDecodeError):
+        pass
+    try:
+        if DEVICE_LOG_FILE.exists():
+            kept = []
+            for line in DEVICE_LOG_FILE.read_text(encoding="utf-8").splitlines():
+                try:
+                    entry = json.loads(line)
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    kept.append(line)
+                    continue
+                if not isinstance(entry, dict) or entry.get("node_id") != node_id:
+                    kept.append(line)
+            DEVICE_LOG_FILE.write_text("\n".join(kept) + ("\n" if kept else ""), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def read_user_metadata(node_id: int) -> dict:
+    try:
+        data = json.loads(USER_METADATA_FILE.read_text(encoding="utf-8"))
+        value = data.get(str(node_id), {})
+        return value if isinstance(value, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def write_user_metadata(node_id: int, users: list[dict]) -> None:
+    try:
+        USER_METADATA_FILE.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            data = json.loads(USER_METADATA_FILE.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            data = {}
+        existing = data.get(str(node_id), {})
+        metadata = {str(item.get("user_id", item.get("userId"))): item.get("name", item.get("userName", "")) for item in users if isinstance(item.get("user_id", item.get("userId")), int) and item.get("name", item.get("userName", ""))}
+        if isinstance(existing, dict) and isinstance(existing.get("_credentials"), dict):
+            metadata["_credentials"] = existing["_credentials"]
+        for item in users:
+            if not isinstance(item, dict):
+                continue
+            user_id = item.get("user_id", item.get("userId"))
+            name = item.get("name", item.get("userName", ""))
+            credential_uuid = find_credential_uuid(item)
+            if credential_uuid and isinstance(user_id, int):
+                metadata.setdefault("_credentials", {})[credential_uuid] = {"user_id": user_id, "name": name}
+        data[str(node_id)] = metadata
+        USER_METADATA_FILE.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def append_device_log(node_id: int, kind: str, message: str, operation_method: str = "", user_id: int | None = None) -> None:
+    if not operation_method:
+        if "RF lock operation" in message or "RF unlock operation" in message:
+            operation_method = "RF"
+        elif "Keypad lock operation" in message or "Keypad unlock operation" in message or "Credential " in message:
+            operation_method = "Keypad"
+        elif "Manual lock operation" in message or "Manual unlock operation" in message:
+            operation_method = "Manual"
+        elif "Auto lock" in message:
+            operation_method = "Auto Lock"
+    DEVICE_LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    entry = {
+        "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "node_id": node_id,
+        "kind": kind,
+        "message": message[:180],
+        "operation_method": operation_method[:40] if operation_method else "",
+        "user_id": user_id if isinstance(user_id, int) else None,
+        "user_name": read_user_metadata(node_id).get(str(user_id), "") if isinstance(user_id, int) else "",
+    }
+    with _DEVICE_LOG_LOCK:
+        with DEVICE_LOG_FILE.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+def recent_log_matches(node_id: int, message: str, within: float = 12) -> bool:
+    for item in reversed(read_device_log(node_id)):
+        if item.get("message") != message:
+            continue
+        try:
+            stamp = calendar.timegm(time.strptime(item["time"], "%Y-%m-%dT%H:%M:%SZ"))
+        except (TypeError, ValueError):
+            return False
+        return time.time() - stamp <= within
+    return False
+
+
+def find_credential_uuid(value) -> str | None:
+    if isinstance(value, dict):
+        for key in ("stored_credential", "storedCredential", "credential", "credentialData"):
+            nested = value.get(key)
+            found = find_credential_uuid(nested)
+            if found:
+                return found
+        for key in ("uuid", "credentialUuid", "credential_uuid"):
+            candidate = value.get(key)
+            if isinstance(candidate, str) and 1 <= len(candidate) <= 128:
+                return candidate.lower()
+        for nested in value.values():
+            found = find_credential_uuid(nested)
+            if found:
+                return found
+    elif isinstance(value, str):
+        try:
+            return find_credential_uuid(json.loads(value))
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return None
+    elif isinstance(value, list):
+        for nested in value:
+            found = find_credential_uuid(nested)
+            if found:
+                return found
+    return None
+
+
+def pending_credential_user(node_id: int) -> int | None:
+    pending = _pending_credential_usage.get(node_id)
+    if not pending or time.monotonic() - pending[1] > 8:
+        _pending_credential_usage.pop(node_id, None)
+        return None
+    credential_uuid = pending[0]
+    direct_user_id = pending[2] if len(pending) > 2 else None
+    metadata = read_user_metadata(node_id)
+    item = metadata.get("_credentials", {}).get(credential_uuid, {})
+    user_id = item.get("user_id") if isinstance(item, dict) else None
+    _pending_credential_usage.pop(node_id, None)
+    if isinstance(direct_user_id, int):
+        return direct_user_id
+    return user_id if isinstance(user_id, int) else None
+
+
+def credential_slot_user(node_id: int, args: dict) -> int | None:
+    # User Credential event parameters are:
+    # user ID (2 bytes), operation (1), credential type (1), slot (2).
+    parameters = args.get("parameters") or args.get("eventParameters") or {}
+    data = parameters.get("data") if isinstance(parameters, dict) else None
+    if not isinstance(data, list) or not data or not all(isinstance(byte, int) for byte in data):
+        return None
+    if len(data) >= 6:
+        user_id = (data[0] << 8) | data[1]
+        operation = data[2]
+        credential_type = data[3]
+        if operation != 1 or credential_type not in (1, 9):
+            return None
+        metadata = read_user_metadata(node_id)
+        user = metadata.get(str(user_id))
+        if isinstance(user, str) and user.strip():
+            return user_id
+        if isinstance(user, dict) and (user.get("name") or user.get("user_name")):
+            return user_id
+        return None
+    if len(data) == 1:
+        slot = data[0]
+        if not 1 <= slot <= 250:
+            return None
+        metadata = read_user_metadata(node_id)
+        user = metadata.get(str(slot))
+        if isinstance(user, str) and user.strip():
+            return slot
+        if isinstance(user, dict) and (user.get("name") or user.get("user_name")):
+            return slot
+    return None
+
+
+def find_event_user_id(value) -> int | None:
+    if isinstance(value, dict):
+        for key in ("userId", "user_id", "destinationUserId", "user ID", "user id", "credentialSlot", "credential_slot", "slotId", "slot_id"):
+            candidate = value.get(key)
+            if isinstance(candidate, int) and 1 <= candidate <= 250:
+                return candidate
+        for nested in value.values():
+            found = find_event_user_id(nested)
+            if found is not None:
+                return found
+    elif isinstance(value, str):
+        try:
+            return find_event_user_id(json.loads(value))
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return None
+    elif isinstance(value, list):
+        for nested in value:
+            found = find_event_user_id(nested)
+            if found is not None:
+                return found
+    return None
+
+
+def access_operation_method(code: int) -> str:
+    return {1: "Manual", 2: "Manual", 3: "RF", 4: "RF", 5: "Keypad", 6: "Keypad", 9: "Auto Lock", 0x23: "Keypad", 0x24: "Keypad"}.get(code, "Device event")
+
+
+def record_notification_diagnostic(event: dict) -> None:
+    if event.get("source") != "node":
+        return
+    args = event.get("args") or {}
+    def shape(value):
+        if isinstance(value, dict):
+            return {str(key): shape(child) for key, child in value.items()}
+        if isinstance(value, list):
+            return [shape(value[0])] if value else []
+        return type(value).__name__
+    item = {
+        "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "node_id": event.get("nodeId"),
+        "event": event.get("event"),
+        "cc_id": event.get("ccId"),
+        "label": args.get("label") if isinstance(args.get("label"), str) else "",
+        "type": args.get("type"),
+        "event_code": args.get("event"),
+        "args_shape": shape(args),
+    }
+    try:
+        DIAGNOSTIC_EVENT_FILE.parent.mkdir(parents=True, exist_ok=True)
+        with DIAGNOSTIC_EVENT_FILE.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(item, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def record_lock_notification(message: dict) -> None:
+    if message.get("type") != "event":
+        return
+    event = message.get("event") or {}
+    record_notification_diagnostic(event)
+    if event.get("source") != "node":
+        return
+    args = event.get("args") or {}
+    node_id = event.get("nodeId")
+    if not isinstance(node_id, int):
+        return
+    if event.get("event") in ("credential learn progress", "credential learn completed"):
+        user_id = args.get("userId")
+        credential_type = args.get("credentialType")
+        slot = args.get("credentialSlot")
+        if isinstance(user_id, int) and credential_type == 9 and isinstance(slot, int):
+            learn_status = args.get("status")
+            if learn_status == 1 or (event.get("event") == "credential learn completed" and args.get("success") is True):
+                state = "completed"
+            elif learn_status in (3, 4, 254, 255) or (event.get("event") == "credential learn completed" and args.get("success") is False):
+                state = "failed"
+            else:
+                state = "learning"
+            _fingerprint_learn[node_id] = {
+                "user_id": user_id,
+                "slot": slot,
+                "status": state,
+                "learn_status": learn_status,
+                "steps_remaining": args.get("stepsRemaining") if isinstance(args.get("stepsRemaining"), int) else 0,
+                "updated_at": time.time(),
+            }
+        return
+    credential_uuid = find_credential_uuid(args)
+    if credential_uuid:
+        direct_user_id = find_event_user_id(args)
+        _pending_credential_usage[node_id] = (credential_uuid, time.monotonic(), direct_user_id)
+    is_access_control = args.get("type") in (6, "6") or args.get("label") == "Access Control"
+    if event.get("event") != "notification" or not is_access_control:
+        label = args.get("label")
+        if not isinstance(label, str) or not label.strip():
+            label = event.get("event") or "Device event"
+        text = f"设备事件 · {label.strip()[:100]}"
+        if not recent_log_matches(node_id, text):
+            append_device_log(node_id, "event", text)
+        return
+    try:
+        code = int(args.get("event"))
+    except (TypeError, ValueError):
+        return
+    if code <= 0:
+        return
+    mapped = ACCESS_CONTROL_EVENTS.get(code)
+    if mapped is None:
+        mapped = ("event", ha_lock_log("Access control event"))
+    kind, text = mapped
+    operation_method = access_operation_method(code)
+    event_parameters = args.get("eventParameters") or args.get("parameters") or {}
+    event_data = event_parameters.get("data") if isinstance(event_parameters, dict) else None
+    if isinstance(event_data, list) and len(event_data) >= 4 and event_data[3] == 9:
+        operation_method = "Fingerprint"
+    user_id = find_event_user_id(event_parameters or args)
+    if code in (0x23, 0x24):
+        if user_id is None:
+            try:
+                user_id = credential_slot_user(node_id, args)
+            except Exception:
+                user_id = None
+        if user_id is None:
+            try:
+                user_id = pending_credential_user(node_id)
+            except Exception:
+                user_id = None
+        try:
+            duplicate = recent_log_matches(node_id, text)
+        except Exception:
+            duplicate = False
+        if not duplicate:
+            append_device_log(node_id, kind, text, operation_method, user_id)
+        return
+    if kind in {"lock", "unlock"}:
+        note_lock_report(node_id, kind)
+    if recent_log_matches(node_id, text):
+        return
+    append_device_log(node_id, kind, text, operation_method, user_id)
+
+
+def note_lock_report(node_id: int, kind: str) -> None:
+    if time.monotonic() < _command_until.get(node_id, 0):
+        return
+    state = "locked" if kind == "lock" else "unlocked"
+    _reported_lock[node_id] = (state, time.monotonic())
+    threading.Thread(target=refresh_lock_mode, args=(node_id, state), name="lock-refresh", daemon=True).start()
+
+
+def refresh_lock_mode(node_id: int, expected: str) -> None:
+    try:
+        result = zwave_command(
+            "node.poll_value",
+            {
+                "nodeId": node_id,
+                "valueId": {"commandClass": 98, "endpoint": 0, "property": "currentMode"},
+            },
+            timeout=8,
+        )
+        value = result.get("value", result.get("result"))
+        if lock_state_from_mode(value) == expected:
+            current = _reported_lock.get(node_id)
+            if current and current[0] == expected:
+                _reported_lock.pop(node_id, None)
+    except Exception:
+        return
+
+
+def apply_reported_lock(node_id: int, lock_state):
+    reported = _reported_lock.get(node_id)
+    if not reported:
+        return lock_state
+    state, reported_at = reported
+    if time.monotonic() - reported_at > 20 or time.monotonic() < _command_until.get(node_id, 0):
+        return lock_state
+    if lock_state == state:
+        _reported_lock.pop(node_id, None)
+        return lock_state
+    return state
+
+
+def watch_lock_notifications() -> None:
+    while True:
+        ws = None
+        try:
+            ws = websocket.create_connection(ZWAVE_WS, timeout=10)
+            ws.settimeout(30)
+            hello = json.loads(ws.recv())
+            if hello.get("type") != "version":
+                raise RuntimeError("Unexpected Z-Wave JS server handshake")
+            ws.send(json.dumps({
+                "messageId": "log-init",
+                "command": "initialize",
+                "schemaVersion": hello["maxSchemaVersion"],
+            }))
+            while True:
+                incoming = json.loads(ws.recv())
+                if incoming.get("type") == "result" and incoming.get("messageId") == "log-init":
+                    if not incoming.get("success"):
+                        raise RuntimeError("Z-Wave log listener failed to initialize")
+                    break
+            ws.send(json.dumps({"messageId": "log-listen", "command": "start_listening"}))
+            while True:
+                try:
+                    raw = ws.recv()
+                except websocket.WebSocketTimeoutException:
+                    continue
+                if not raw:
+                    break
+                record_lock_notification(json.loads(raw))
+        except Exception:
+            time.sleep(3)
+        finally:
+            if ws is not None:
+                try:
+                    ws.close()
+                except Exception:
+                    pass
+
+
+def read_device_log(node_id: int) -> list[dict]:
+    if not DEVICE_LOG_FILE.exists():
+        return []
+    entries: list[dict] = []
+    for line in DEVICE_LOG_FILE.read_text(encoding="utf-8").splitlines()[-300:]:
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if item.get("node_id") != node_id or not isinstance(item.get("message"), str):
+            continue
+        stored_method = item.get("operation_method") or ""
+        if stored_method == "Credential" and "Credential " in item["message"]:
+            stored_method = "Keypad"
+        if not stored_method:
+            if "RF lock operation" in item["message"] or "RF unlock operation" in item["message"]:
+                stored_method = "RF"
+            elif "Keypad lock operation" in item["message"] or "Keypad unlock operation" in item["message"]:
+                stored_method = "Keypad"
+            elif "Manual lock operation" in item["message"] or "Manual unlock operation" in item["message"]:
+                stored_method = "Manual"
+            elif "Auto lock" in item["message"]:
+                stored_method = "Auto Lock"
+        entries.append(
+            {
+                "time": item.get("time"),
+                "kind": item.get("kind") if isinstance(item.get("kind"), str) else "event",
+                "message": item["message"][:180],
+                "operation_method": stored_method,
+                "user_id": item.get("user_id"),
+                "user_name": item.get("user_name") or "",
+            }
+        )
+    return entries[-40:]
+
+
+def access_control_command(node_id: int, command: str, payload: dict | None = None, timeout: int = 30) -> dict:
+    body = {"nodeId": node_id}
+    if payload:
+        body.update(payload)
+    return zwave_command(f"endpoint.access_control.{command}", body, timeout=timeout)
+
+
+def _user_method(command_classes: list[str]) -> str:
+    if "User Credential" in command_classes:
+        return "credential"
+    if "User Code" in command_classes:
+        return "user_code"
+    return "unsupported"
+
+
+def sanitize_access_user(item: dict) -> dict:
+    return {
+        "user_id": item.get("userId"),
+        "name": item.get("userName") or "",
+        "active": bool(item.get("active")),
+        "type": item.get("userType"),
+        "credential_rule": item.get("credentialRule"),
+        "expires_minutes": item.get("expiringTimeoutMinutes"),
+    }
+
+
+def cache_single_credential(node_id: int, user_id: int, name: str) -> None:
+    try:
+        result = access_control_command(node_id, "get_credential_cached", {"credentialType": 1, "credentialSlot": user_id}, timeout=15)
+        credential = result.get("credential", result.get("result", {}).get("credential", result.get("result")))
+        credential_uuid = find_credential_uuid(credential)
+        if not credential_uuid:
+            return
+        metadata = read_user_metadata(node_id)
+        metadata.setdefault("_credentials", {})[credential_uuid] = {"user_id": user_id, "name": name}
+        USER_METADATA_FILE.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            all_metadata = json.loads(USER_METADATA_FILE.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            all_metadata = {}
+        all_metadata[str(node_id)] = metadata
+        USER_METADATA_FILE.write_text(json.dumps(all_metadata, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        return
+
+
+def cache_credential_uuid_map(node_id: int) -> None:
+    try:
+        result = access_control_command(node_id, "get_all_credentials_cached", timeout=15)
+        credentials = result.get("credentials", result.get("result", {}).get("credentials", []))
+        if not isinstance(credentials, list):
+            return
+        metadata = read_user_metadata(node_id)
+        mapping = metadata.setdefault("_credentials", {})
+        for credential in credentials:
+            if not isinstance(credential, dict):
+                continue
+            credential_uuid = find_credential_uuid(credential)
+            user_id = find_event_user_id(credential)
+            if credential_uuid and isinstance(user_id, int):
+                mapping[credential_uuid] = {"user_id": user_id, "name": metadata.get(str(user_id), "")}
+        USER_METADATA_FILE.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            all_metadata = json.loads(USER_METADATA_FILE.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            all_metadata = {}
+        all_metadata[str(node_id)] = metadata
+        USER_METADATA_FILE.write_text(json.dumps(all_metadata, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        return
+
+
+def read_fingerprint_credentials(node_id: int) -> list[dict]:
+    result = access_control_command(node_id, "get_credentials_by_type_cached", {"credentialType": 9}, timeout=15)
+    credentials = result.get("credentials", result.get("result", {}).get("credentials", []))
+    safe = []
+    for item in credentials if isinstance(credentials, list) else []:
+        if not isinstance(item, dict):
+            continue
+        user_id = item.get("userId", item.get("user_id"))
+        slot = item.get("credentialSlot", item.get("slot"))
+        if isinstance(user_id, int) and isinstance(slot, int):
+            safe.append({"user_id": user_id, "slot": slot, "type": 9})
+    return safe
+
+
+def fingerprint_capability(node_id: int) -> dict:
+    result = access_control_command(node_id, "get_credential_capabilities_cached", timeout=15)
+    capabilities = result.get("capabilities", result.get("result", {}).get("capabilities", {}))
+    supported = capabilities.get("supportedCredentialTypes", []) if isinstance(capabilities, dict) else []
+    values = []
+    if isinstance(supported, dict):
+        values = [int(key) for key in supported.keys() if str(key).isdigit()]
+    elif isinstance(supported, list):
+        for item in supported:
+            if isinstance(item, int):
+                values.append(item)
+            elif isinstance(item, dict):
+                value = item.get("type", item.get("credentialType"))
+                if isinstance(value, int):
+                    values.append(value)
+    return {"supported": 9 in values, "types": values}
+
+
+def start_fingerprint_learn(node_id: int, user_id: int, slot: int | None, timeout: int | None, command_classes: list[str]) -> dict:
+    if _user_method(command_classes) != "credential":
+        raise RuntimeError("This lock does not expose User Credential CC")
+    capability = fingerprint_capability(node_id)
+    if not capability["supported"]:
+        raise RuntimeError("This lock does not report FingerBiometric credential support")
+    if not isinstance(user_id, int) or not 1 <= user_id <= 250:
+        raise ValueError("User slot must be between 1 and 250")
+    fingerprints = read_fingerprint_credentials(node_id)
+    used = {item["slot"] for item in fingerprints}
+    if slot is None:
+        slot = next((candidate for candidate in range(1, 256) if candidate not in used), None)
+    if not isinstance(slot, int) or not 1 <= slot <= 255:
+        raise ValueError("Fingerprint slot must be between 1 and 255")
+    body = {"userId": user_id, "credentialType": 9, "credentialSlot": slot}
+    if isinstance(timeout, int):
+        if not 5 <= timeout <= 120:
+            raise ValueError("Fingerprint learning timeout must be between 5 and 120 seconds")
+        body["timeout"] = timeout
+    result = access_control_command(node_id, "start_credential_learn", body, timeout=30)
+    return {"user_id": user_id, "slot": slot, "type": 9, "status": result.get("result", result.get("status", "started"))}
+
+
+def cancel_fingerprint_learn(node_id: int, command_classes: list[str]) -> dict:
+    if _user_method(command_classes) != "credential":
+        raise RuntimeError("This lock does not expose User Credential CC")
+    result = access_control_command(node_id, "cancel_credential_learn", timeout=30)
+    return {"status": result.get("result", result.get("status", "cancelled"))}
+
+
+def delete_fingerprint(node_id: int, user_id: int, slot: int, command_classes: list[str]) -> dict:
+    if _user_method(command_classes) != "credential":
+        raise RuntimeError("This lock does not expose User Credential CC")
+    if not isinstance(user_id, int) or not 1 <= user_id <= 250:
+        raise ValueError("User slot must be between 1 and 250")
+    if not isinstance(slot, int) or not 1 <= slot <= 255:
+        raise ValueError("Fingerprint slot must be between 1 and 255")
+    result = access_control_command(node_id, "delete_credential", {"userId": user_id, "credentialType": 9, "credentialSlot": slot}, timeout=30)
+    return {"user_id": user_id, "slot": slot, "type": 9, "status": result.get("result", result.get("status", "deleted"))}
+
+def read_fingerprint_learn_status(node_id: int) -> dict:
+    status = _fingerprint_learn.get(node_id)
+    if not status or time.time() - status.get("updated_at", 0) > 120:
+        return {"status": "idle"}
+    return {key: value for key, value in status.items() if key != "updated_at"}
+
+
+def read_node_users(node_id: int, command_classes: list[str]) -> dict:
+    method = _user_method(command_classes)
+    if method == "unsupported":
+        return {"method": method, "users": []}
+    if method == "credential":
+        try:
+            result = access_control_command(node_id, "get_users_cached", timeout=15)
+            users = result.get("users", result.get("result", {}).get("users", []))
+            safe_users = [sanitize_access_user(item) for item in users if isinstance(item, dict)]
+            write_user_metadata(node_id, users)
+            cache_credential_uuid_map(node_id)
+            for user in safe_users:
+                if isinstance(user.get('user_id'), int) and user.get('name'):
+                    cache_single_credential(node_id, user['user_id'], user['name'])
+            return {"method": method, "users": safe_users, "fingerprints": read_fingerprint_credentials(node_id)}
+        except Exception:
+            return {"method": method, "users": []}
+    return {"method": method, "users": []}
+
+
+def set_lock_user_active(node_id: int, user_id: int, active: bool, command_classes: list[str]) -> dict:
+    if not isinstance(user_id, int) or not 1 <= user_id <= 250:
+        raise ValueError("User slot must be between 1 and 250")
+    method = _user_method(command_classes)
+    if method != "credential":
+        raise RuntimeError("This lock does not expose User Credential user status control")
+    access_control_command(
+        node_id,
+        "set_user",
+        {"userId": user_id, "options": {"active": bool(active)}},
+        timeout=30,
+    )
+    return {"user_id": user_id, "active": bool(active), "method": method}
+
+
+def add_lock_user(node_id: int, payload: dict, command_classes: list[str]) -> dict:
+    name = str(payload.get("name", "")).strip()
+    pin = str(payload.get("pin", ""))
+    user_id = payload.get("user_id", payload.get("slot"))
+    if not name or len(name) > 32:
+        raise ValueError("User name must be 1 to 32 characters")
+    if not re.fullmatch(r"[0-9]{4,10}", pin):
+        raise ValueError("PIN must contain 4 to 10 digits")
+    if not isinstance(user_id, int) or not 1 <= user_id <= 250:
+        raise ValueError("User slot must be between 1 and 250")
+    method = _user_method(command_classes)
+    if method == "unsupported":
+        raise RuntimeError("This lock does not expose a supported user management command class")
+    if method == "credential":
+        access_control_command(node_id, "set_user", {"userId": user_id, "options": {"active": True, "userType": 0, "userName": name, "credentialRule": 1}}, timeout=30)
+        access_control_command(node_id, "set_credential", {"userId": user_id, "credentialType": 1, "credentialSlot": user_id, "data": pin}, timeout=30)
+        cache_single_credential(node_id, user_id, name)
+    else:
+        zwave_command("node.set_value", {"nodeId": node_id, "valueId": {"commandClass": 99, "endpoint": 0, "property": "userCode", "propertyKey": user_id}, "value": pin}, timeout=30)
+    metadata = read_user_metadata(node_id)
+    metadata[str(user_id)] = name
+    try:
+        USER_METADATA_FILE.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            all_metadata = json.loads(USER_METADATA_FILE.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            all_metadata = {}
+        all_metadata[str(node_id)] = metadata
+        USER_METADATA_FILE.write_text(json.dumps(all_metadata, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+    return {"user_id": user_id, "name": name, "method": method, "active": True}
+
+
+def set_zwave_lock(node_id: int, locked: bool) -> dict:
+    action = "lock" if locked else "unlock"
+    _reported_lock.pop(node_id, None)
+    _command_until[node_id] = time.monotonic() + 12
+    try:
+        result = zwave_command(
+            "node.set_value",
+            {
+                "nodeId": node_id,
+                "valueId": {"commandClass": 98, "endpoint": 0, "property": "targetMode"},
+                "value": 255 if locked else 0,
+            },
+            timeout=20,
+        )
+    except Exception as error:
+        append_device_log(node_id, "alert", "上锁失败" if locked else "开锁失败")
+        raise
+    accepted = bool(result.get("success", result.get("result", True)))
+    if accepted:
+        append_device_log(node_id, "lock" if locked else "unlock", ha_lock_log("RF lock operation") if locked else ha_lock_log("RF unlock operation"))
+    else:
+        append_device_log(node_id, "alert", "上锁失败" if locked else "开锁失败")
+    return {"node_id": node_id, "locked": locked, "accepted": accepted}
+
+
+def zwave_network_state() -> dict | None:
+    ws = None
+    try:
+        ws = websocket.create_connection(ZWAVE_WS, timeout=4)
+        version = json.loads(ws.recv())
+        if version.get("type") != "version":
+            raise RuntimeError("Unexpected Z-Wave JS server handshake")
+        ws.send(
+            json.dumps(
+                {
+                    "messageId": "station-init",
+                    "command": "initialize",
+                    "schemaVersion": version["maxSchemaVersion"],
+                }
+            )
+        )
+        while True:
+            message = json.loads(ws.recv())
+            if (
+                message.get("type") == "result"
+                and message.get("messageId") == "station-init"
+            ):
+                if not message.get("success"):
+                    raise RuntimeError("Z-Wave JS schema initialization failed")
+                break
+        ws.send(
+            json.dumps(
+                {
+                    "messageId": "station-state",
+                    "command": "start_listening",
+                }
+            )
+        )
+        while True:
+            message = json.loads(ws.recv())
+            if (
+                message.get("type") == "result"
+                and message.get("messageId") == "station-state"
+            ):
+                if not message.get("success"):
+                    raise RuntimeError("Z-Wave JS state request failed")
+                state = message["result"]["state"]
+                break
+        nodes = [node for node in state.get("nodes", []) if node.get("nodeId") != 1]
+        security_configured = security_configuration()
+
+        devices: list[dict] = []
+        for node in nodes:
+            endpoint = (node.get("endpoints") or [{}])[0]
+            device_class = endpoint.get("deviceClass") or {}
+            generic = (device_class.get("generic") or {}).get("label") or "Unknown device"
+            specific = (device_class.get("specific") or {}).get("label") or ""
+            command_classes = {
+                item.get("name", "")
+                for item in endpoint.get("commandClasses") or []
+                if item.get("name")
+            }
+            node_id = int(node.get("nodeId", 0))
+            node_status = int(node.get("status", 0))
+            online = node_status in {2, 4}
+            long_range = node_id > 255
+            secure = (
+                long_range
+                or "Security 2" in command_classes
+                or "Security S0" in command_classes
+            )
+            security_missing = secure and (
+                not security_configured["long_range"]
+                if long_range
+                else not security_configured["s0"] and not security_configured["s2"]
+            )
+            ready = bool(node.get("ready"))
+            status_label = {
+                1: "Asleep",
+                2: "Awake",
+                3: "No response",
+                4: "Responding",
+            }.get(node_status, "Unknown")
+            if ready and online:
+                status_label = "Ready"
+            if generic == "Binary Switch":
+                control_type, icon, capabilities = (
+                    "switch",
+                    "☼",
+                    ["Switch state", "Power control", "Network availability"],
+                )
+            elif generic == "Thermostat":
+                control_type, icon, capabilities = (
+                    "thermostat",
+                    "≈",
+                    ["Climate", "Target temperature", "Network availability"],
+                )
+            elif generic == "Entry Control":
+                control_type, icon, capabilities = (
+                    "lock",
+                    "⌂",
+                    ["Access control", "Lock state", "Network availability"],
+                )
+            elif generic in {
+                "Binary Sensor",
+                "Multilevel Sensor",
+                "Notification Sensor",
+            }:
+                control_type, icon, capabilities = (
+                    "sensor",
+                    "⌁",
+                    [generic, "Sensor reading", "Network availability"],
+                )
+            else:
+                control_type, icon, capabilities = (
+                    "unknown",
+                    "Z",
+                    ["Paired node", "Network availability"],
+                )
+            lock_state = None
+            door_status = None
+            bolt_status = None
+            battery = node_value(node, 128, "level")
+            if control_type == "lock":
+                lock_state = apply_reported_lock(node_id, lock_state_from_mode(node_value(node, 98, "currentMode")))
+                door_status = node_value(node, 98, "doorStatus")
+                bolt_status = node_value(node, 98, "boltStatus")
+            control_available = (
+                online
+                and ready
+                and not security_missing
+                and control_type == "lock"
+                and "Door Lock" in command_classes
+            )
+            display_name = str(node.get("name") or "").strip()
+            area = str(node.get("location") or "").strip() or "Unassigned"
+            if not online:
+                access_note = (
+                    "Node is not responding. Wake the device or check power and range. "
+                    "The original network key is also unavailable for its secure controls."
+                    if security_missing
+                    else "Node is not responding. Wake the device or check power and range."
+                )
+            else:
+                access_note = (
+                    "Responds to Z-Wave probes. Functional controls require the original S2 network key."
+                    if security_missing
+                    else (
+                    "Lock controls are available."
+                    if control_available
+                    else (
+                    "Node is responding. No application controls were reported yet."
+                    if not (endpoint.get("commandClasses") or [])
+                    else "Node is ready."
+                    )
+                    )
+                )
+            label = f"Z-Wave {control_type} · Node {node_id:03d}" if control_type != "unknown" else f"Z-Wave node {node_id:03d}"
+            devices.append(
+                {
+                    "id": f"zwave-node-{node_id}",
+                    "kind": "zwave",
+                    "name": display_name or label,
+                    "area": area,
+                    "protocol": "Z-Wave",
+                    "transport": "Long Range" if long_range else "Z-Wave Plus",
+                    "state": status_label.lower().replace(" ", "_"),
+                    "status_label": status_label,
+                    "online": online,
+                    "ready": ready,
+                    "node_id": node_id,
+                    "device_class": " / ".join(item for item in (generic, specific) if item),
+                    "control_type": control_type,
+                    "icon": icon,
+                    "secure": secure,
+                    "security_missing": security_missing,
+                    "control_available": control_available,
+                    "lock_state": lock_state,
+                    "door_status": door_status if isinstance(door_status, str) else None,
+                    "bolt_status": bolt_status if isinstance(bolt_status, str) else None,
+                    "battery": battery if isinstance(battery, int) else None,
+                    "access_note": access_note,
+                    "command_classes": sorted(command_classes),
+                    "capabilities": capabilities,
+                    "features": device_features(node, command_classes),
+                    "statistics": {
+                        "commands_tx": numeric_stat(node.get("statistics") or {}, "commandsTX"),
+                        "commands_rx": numeric_stat(node.get("statistics") or {}, "commandsRX"),
+                        "timeouts": numeric_stat(node.get("statistics") or {}, "timeoutResponse"),
+                        "rssi": numeric_stat(node.get("statistics") or {}, "rssi"),
+                        "last_seen": (node.get("statistics") or {}).get("lastSeen")
+                        if isinstance((node.get("statistics") or {}).get("lastSeen"), str)
+                        else None,
+                    },
+                }
+            )
+        return {
+            "server_ready": bool(state.get("driver", {}).get("ready")),
+            "all_nodes_ready": bool(state.get("driver", {}).get("allNodesReady")),
+            "paired_nodes": len(nodes),
+            "ready_nodes": sum(bool(node.get("ready")) for node in nodes),
+            "controller": "Silicon Labs 700/800 Series",
+            "version": version.get("serverVersion"),
+            "security_configured": security_configured,
+            "devices": devices,
+        }
+    except Exception:
+        return None
+    finally:
+        if ws is not None:
+            ws.close()
+
+
+def discover_cameras(states: list[dict]) -> list[dict]:
+    profiles: dict[str, list[dict]] = {}
+    for state in states:
+        entity_id = state.get("entity_id", "")
+        if not entity_id.startswith("camera."):
+            continue
+        friendly = state.get("attributes", {}).get("friendly_name", entity_id)
+        match = re.match(r"^(.*?)\s+PROFILE_\d+$", friendly)
+        if not match:
+            continue
+        profiles.setdefault(match.group(1), []).append(state)
+
+    cameras: list[dict] = []
+    for index, (name, camera_states) in enumerate(sorted(profiles.items()), start=1):
+        camera_states.sort(
+            key=lambda state: state.get("attributes", {}).get("friendly_name", "")
+        )
+        primary = camera_states[0]
+        entity_id = primary["entity_id"]
+        profile = primary.get("attributes", {}).get("friendly_name", "")
+        profile_number = re.search(r"PROFILE_(\d+)$", profile)
+        cameras.append(
+            {
+                "id": f"onvif-{index}",
+                "kind": "camera",
+                "name": name,
+                "area": "Unassigned",
+                "protocol": "ONVIF",
+                "transport": "RTSP/H.264",
+                "primary_entity_id": entity_id,
+                "entity_ids": [item["entity_id"] for item in camera_states],
+                "profile": f"PROFILE_{profile_number.group(1) if profile_number else '1'}",
+                "state": primary.get("state", "unknown"),
+                "online": primary.get("state") not in {"unavailable", "unknown"},
+                "capabilities": ["Live view", "Snapshot", "ONVIF profile"],
+                "snapshot_url": f"/api/station/camera/{urllib.parse.quote(entity_id, safe='')}/snapshot",
+                "control_panel_url": f"/api/station/camera/{urllib.parse.quote(entity_id, safe='')}",
+            }
+        )
+    return cameras
+
+
+def summary() -> dict:
+    states = HA.states()
+    config = HA.config()
+    cameras = discover_cameras(states)
+    onvif_online = sum(1 for camera in cameras if camera["online"])
+    matter_up = tcp_health(MATTER_HOST, MATTER_PORT)
+    zwave_ui_up = http_health("http://127.0.0.1:8091")
+    zwave_network = zwave_network_state()
+    zwave_up = bool(zwave_network and zwave_network["server_ready"])
+    zwave_devices = (zwave_network or {}).get("devices", [])
+    devices = [*cameras, *zwave_devices]
+    online = sum(1 for device in devices if device["online"])
+    adapter_paths = []
+    onboard = Path("/dev/ttyS1")
+    if onboard.exists():
+        adapter_paths.append(str(onboard))
+    adapter_paths.extend(
+        str(path)
+        for pattern in ("ttyACM*", "ttyUSB*")
+        for path in Path("/dev").glob(pattern)
+    )
+    return {
+        "station": {
+            "name": "Xthings Station POC",
+            "host": socket.gethostname(),
+            "timezone": config.get("time_zone", "Asia/Shanghai"),
+            "version": config.get("version"),
+            "uptime_seconds": int(time.monotonic() - STARTED_AT),
+        },
+        "connectors": {
+            "home_assistant": {
+                "status": "connected",
+                "url": "http://127.0.0.1:8123",
+                "version": config.get("version"),
+            },
+            "onvif": {
+                "status": "connected" if onvif_online == len(cameras) else "degraded",
+                "online": onvif_online,
+                "total": len(cameras),
+            },
+            "matter_js": {
+                "status": "ready" if matter_up else "offline",
+                "controller": "Matter.js 0.18.1",
+                "websocket": "127.0.0.1:5580",
+                "paired_nodes": 0,
+            },
+            "zwave_js": {
+                "status": "connected" if zwave_up else "ready" if zwave_ui_up else "offline",
+                "ui_status": "ready" if zwave_ui_up else "starting",
+                "websocket": f"127.0.0.1:{ZWAVE_PORT}",
+                "adapter": adapter_paths[0] if adapter_paths else None,
+                "adapter_available": bool(adapter_paths),
+                "controller": (zwave_network or {}).get("controller"),
+                "server_version": (zwave_network or {}).get("version"),
+                "paired_nodes": (zwave_network or {}).get("paired_nodes", 0),
+                "ready_nodes": (zwave_network or {}).get("ready_nodes", 0),
+                "all_nodes_ready": (zwave_network or {}).get("all_nodes_ready", False),
+                "security_configured": (zwave_network or {}).get("security_configured", {}),
+                "inclusion": zwave_inclusion_state(),
+            },
+        },
+        "devices": devices,
+        "counts": {
+            "devices": len(devices),
+            "online": online,
+            "areas": len({device["area"] for device in devices}),
+        },
+        "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+    }
+
+
+def camera_detail(entity_id: str) -> dict:
+    states = HA.states()
+    state = next((item for item in states if item["entity_id"] == entity_id), None)
+    if state is None:
+        raise KeyError(entity_id)
+    match = re.match(
+        r"^(.*?)\s+PROFILE_\d+$",
+        state.get("attributes", {}).get("friendly_name", entity_id),
+    )
+    return {
+        "id": entity_id,
+        "name": match.group(1) if match else entity_id,
+        "area": "Unassigned",
+        "protocol": "ONVIF",
+        "state": state.get("state"),
+        "entity_id": entity_id,
+        "attributes": state.get("attributes", {}),
+        "capabilities": ["Live view", "Snapshot", "RTSP/H.264"],
+        "snapshot_url": f"/api/station/camera/{urllib.parse.quote(entity_id, safe='')}/snapshot",
+        "hls_api_url": f"/api/station/camera/{urllib.parse.quote(entity_id, safe='')}/hls",
+        "ha_entities": [
+            item["entity_id"]
+            for item in states
+            if re.match(
+                re.escape((match.group(1) if match else entity_id) + " PROFILE_"),
+                item.get("attributes", {}).get("friendly_name", ""),
+            )
+        ],
+    }
+
+
+class Handler(SimpleHTTPRequestHandler):
+    server_version = "XthingsStation/0.1"
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(UI_DIR), **kwargs)
+
+    def log_message(self, fmt: str, *args) -> None:
+        print(f"{self.address_string()} [{self.log_date_time_string()}] {fmt % args}")
+
+    def send_json(self, payload: dict | list, status: int = 200) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_error_json(self, status: int, message: str) -> None:
+        self.send_json({"error": message}, status)
+
+    def do_GET(self) -> None:
+        path = urllib.parse.urlsplit(self.path).path
+        if path == "/api/station/health":
+            self.send_json(
+                {
+                    "status": "ok",
+                    "service": "station-api",
+                    "uptime_seconds": int(time.monotonic() - STARTED_AT),
+                }
+            )
+            return
+        if path == "/api/station/summary":
+            try:
+                self.send_json(summary())
+            except Exception as error:
+                self.log_error("summary failed: %s", error)
+                self.send_error_json(503, f"Station summary unavailable: {error}")
+            return
+        if path == "/api/station/zwave/inclusion":
+            self.send_json(zwave_inclusion_state() or {"status": "idle"})
+            return
+        if match := re.fullmatch(r"/api/station/zwave/node/(\d+)", path):
+            node_id = int(match.group(1))
+            network = zwave_network_state() or {}
+            device = next(
+                (item for item in network.get("devices", []) if item.get("node_id") == node_id),
+                None,
+            )
+            if device is None:
+                self.send_error_json(HTTPStatus.NOT_FOUND, "Z-Wave node not found")
+                return
+            users = read_node_users(node_id, device.get("command_classes") or [])
+            self.send_json({**device, "users": users.get("users", []), "fingerprints": users.get("fingerprints", []), "fingerprint_learning": read_fingerprint_learn_status(node_id), "user_method": users.get("method"), "log": read_device_log(node_id)})
+            return
+        if match := re.fullmatch(
+            r"/api/station/camera/([^/]+)/snapshot", path
+        ):
+            try:
+                image = HA.snapshot(urllib.parse.unquote(match.group(1)))
+                self.send_response(200)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Cache-Control", "no-store, max-age=0")
+                self.send_header("Content-Length", str(len(image)))
+                self.end_headers()
+                self.wfile.write(image)
+            except Exception as error:
+                self.send_error_json(502, f"Camera snapshot unavailable: {error}")
+            return
+        if match := re.fullmatch(r"/api/station/camera/([^/]+)/hls", path):
+            try:
+                self.send_json({"url": HA.hls_url(urllib.parse.unquote(match.group(1)))})
+            except Exception as error:
+                self.send_error_json(502, f"Camera stream unavailable: {error}")
+            return
+        if match := re.fullmatch(r"/api/station/camera/([^/]+)", path):
+            try:
+                self.send_json(camera_detail(urllib.parse.unquote(match.group(1))))
+            except KeyError:
+                self.send_error_json(404, "Camera not found")
+            except Exception as error:
+                self.send_error_json(502, f"Camera detail unavailable: {error}")
+            return
+        if path.startswith("/api/station/ha-hls/"):
+            prefix = "/api/station/ha-hls/"
+            upstream_path = "/api/hls/" + (path[len(prefix):] if path.startswith(prefix) else path)
+            self.proxy_stream(upstream_path)
+            return
+        super().do_GET()
+
+    def read_json_body(self) -> dict:
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError as error:
+            raise ValueError("Invalid request length") from error
+        if length < 0 or length > 16_384:
+            raise ValueError("Request body is too large")
+        body = self.rfile.read(length) if length else b"{}"
+        payload = json.loads(body)
+        if not isinstance(payload, dict):
+            raise ValueError("Request body must be a JSON object")
+        return payload
+
+    def do_POST(self) -> None:
+        path = urllib.parse.urlsplit(self.path).path
+        try:
+            payload = self.read_json_body()
+        except (ValueError, json.JSONDecodeError) as error:
+            self.send_error_json(HTTPStatus.BAD_REQUEST, str(error))
+            return
+        if path == "/api/station/zwave/inclusion/start":
+            try:
+                job = start_zwave_inclusion(
+                    str(payload.get("name", "")),
+                    str(payload.get("area", "")),
+                    str(payload.get("security_mode", "s2")),
+                    pairing_mode=str(payload.get("pairing_mode", "classic")),
+                    qr_code=str(payload.get("qr_code", "")),
+                )
+            except ValueError as error:
+                self.send_error_json(HTTPStatus.BAD_REQUEST, str(error))
+            except RuntimeError as error:
+                self.send_error_json(HTTPStatus.CONFLICT, str(error))
+            else:
+                self.send_json(job, HTTPStatus.ACCEPTED)
+            return
+        if path == "/api/station/zwave/exclusion/start":
+            try:
+                job = start_zwave_inclusion(
+                    "",
+                    "",
+                    "s2",
+                    operation="exclusion",
+                )
+            except ValueError as error:
+                self.send_error_json(HTTPStatus.BAD_REQUEST, str(error))
+            except RuntimeError as error:
+                self.send_error_json(HTTPStatus.CONFLICT, str(error))
+            else:
+                self.send_json(job, HTTPStatus.ACCEPTED)
+            return
+        if path == "/api/station/zwave/inclusion/cancel":
+            with _zwave_job_lock:
+                job = _zwave_job
+            if job is None:
+                self.send_error_json(HTTPStatus.NOT_FOUND, "No Z-Wave inclusion job was found")
+            else:
+                self.send_json(job.cancel())
+            return
+        if path == "/api/station/zwave/inclusion/pin":
+            with _zwave_job_lock:
+                job = _zwave_job
+            if job is None:
+                self.send_error_json(HTTPStatus.NOT_FOUND, "No Z-Wave inclusion job was found")
+                return
+            try:
+                result = job.submit_pin(str(payload.get("pin", "")))
+            except ValueError as error:
+                self.send_error_json(HTTPStatus.BAD_REQUEST, str(error))
+            except RuntimeError as error:
+                self.send_error_json(HTTPStatus.CONFLICT, str(error))
+            except Exception as error:
+                self.send_error_json(HTTPStatus.BAD_GATEWAY, str(error))
+            else:
+                self.send_json(result, HTTPStatus.ACCEPTED)
+            return
+        if match := re.fullmatch(r"/api/station/zwave/node/(\d+)/users", path):
+            node_id = int(match.group(1))
+            try:
+                network = zwave_network_state() or {}
+                device = next((item for item in network.get("devices", []) if item.get("node_id") == node_id), None)
+                if device is None:
+                    self.send_error_json(HTTPStatus.NOT_FOUND, "Z-Wave node not found")
+                    return
+                result = add_lock_user(node_id, payload, device.get("command_classes") or [])
+            except ValueError as error:
+                self.send_error_json(HTTPStatus.BAD_REQUEST, str(error))
+            except RuntimeError as error:
+                self.send_error_json(HTTPStatus.BAD_GATEWAY, str(error))
+            except Exception as error:
+                self.send_error_json(HTTPStatus.BAD_GATEWAY, "Unable to add user")
+                self.log_error("add user failed: %s", error)
+            else:
+                self.send_json(result, HTTPStatus.ACCEPTED)
+            return
+        if match := re.fullmatch(r"/api/station/zwave/node/(\d+)/users/(\d+)/fingerprints", path):
+            node_id = int(match.group(1))
+            user_id = int(match.group(2))
+            try:
+                network = zwave_network_state() or {}
+                device = next((item for item in network.get("devices", []) if item.get("node_id") == node_id), None)
+                if device is None:
+                    self.send_error_json(HTTPStatus.NOT_FOUND, "Z-Wave node not found")
+                    return
+                slot = payload.get("slot")
+                timeout = payload.get("timeout")
+                result = start_fingerprint_learn(node_id, user_id, slot, timeout, device.get("command_classes") or [])
+            except ValueError as error:
+                self.send_error_json(HTTPStatus.BAD_REQUEST, str(error))
+            except RuntimeError as error:
+                self.send_error_json(HTTPStatus.BAD_GATEWAY, str(error))
+            except Exception as error:
+                self.send_error_json(HTTPStatus.BAD_GATEWAY, "Unable to start fingerprint learning")
+                self.log_error("start fingerprint learning failed: %s", error)
+            else:
+                self.send_json(result, HTTPStatus.ACCEPTED)
+            return
+        if match := re.fullmatch(r"/api/station/zwave/node/(\d+)/fingerprints/cancel", path):
+            node_id = int(match.group(1))
+            try:
+                network = zwave_network_state() or {}
+                device = next((item for item in network.get("devices", []) if item.get("node_id") == node_id), None)
+                if device is None:
+                    self.send_error_json(HTTPStatus.NOT_FOUND, "Z-Wave node not found")
+                    return
+                result = cancel_fingerprint_learn(node_id, device.get("command_classes") or [])
+            except RuntimeError as error:
+                self.send_error_json(HTTPStatus.BAD_GATEWAY, str(error))
+            except Exception as error:
+                self.send_error_json(HTTPStatus.BAD_GATEWAY, "Unable to cancel fingerprint learning")
+                self.log_error("cancel fingerprint learning failed: %s", error)
+            else:
+                self.send_json(result, HTTPStatus.ACCEPTED)
+            return
+        if match := re.fullmatch(r"/api/station/zwave/node/(\d+)/users/(\d+)/fingerprints/(\d+)/delete", path):
+            node_id = int(match.group(1))
+            user_id = int(match.group(2))
+            slot = int(match.group(3))
+            try:
+                network = zwave_network_state() or {}
+                device = next((item for item in network.get("devices", []) if item.get("node_id") == node_id), None)
+                if device is None:
+                    self.send_error_json(HTTPStatus.NOT_FOUND, "Z-Wave node not found")
+                    return
+                result = delete_fingerprint(node_id, user_id, slot, device.get("command_classes") or [])
+            except ValueError as error:
+                self.send_error_json(HTTPStatus.BAD_REQUEST, str(error))
+            except RuntimeError as error:
+                self.send_error_json(HTTPStatus.BAD_GATEWAY, str(error))
+            except Exception as error:
+                self.send_error_json(HTTPStatus.BAD_GATEWAY, "Unable to delete fingerprint")
+                self.log_error("delete fingerprint failed: %s", error)
+            else:
+                self.send_json(result, HTTPStatus.ACCEPTED)
+            return
+        if match := re.fullmatch(r"/api/station/zwave/node/(\d+)/users/(\d+)/state", path):
+            node_id = int(match.group(1))
+            user_id = int(match.group(2))
+            try:
+                network = zwave_network_state() or {}
+                device = next((item for item in network.get("devices", []) if item.get("node_id") == node_id), None)
+                if device is None:
+                    self.send_error_json(HTTPStatus.NOT_FOUND, "Z-Wave node not found")
+                    return
+                if "active" not in payload:
+                    raise ValueError("User active state is required")
+                result = set_lock_user_active(node_id, user_id, bool(payload.get("active")), device.get("command_classes") or [])
+            except ValueError as error:
+                self.send_error_json(HTTPStatus.BAD_REQUEST, str(error))
+            except RuntimeError as error:
+                self.send_error_json(HTTPStatus.BAD_GATEWAY, str(error))
+            except Exception as error:
+                self.send_error_json(HTTPStatus.BAD_GATEWAY, "Unable to update user state")
+                self.log_error("update user state failed: %s", error)
+            else:
+                self.send_json(result, HTTPStatus.ACCEPTED)
+            return
+        if match := re.fullmatch(r"/api/station/zwave/node/(\d+)/lock", path):
+            action = str(payload.get("action", ""))
+            if action not in {"lock", "unlock"}:
+                self.send_error_json(HTTPStatus.BAD_REQUEST, "Lock action must be lock or unlock")
+                return
+            try:
+                result = set_zwave_lock(int(match.group(1)), action == "lock")
+            except RuntimeError as error:
+                self.send_error_json(HTTPStatus.BAD_GATEWAY, str(error))
+            else:
+                self.send_json(result, HTTPStatus.ACCEPTED)
+            return
+        self.send_error_json(HTTPStatus.NOT_FOUND, "API route not found")
+
+    def proxy_stream(self, upstream_path: str, *, retry: bool = True) -> None:
+        request = urllib.request.Request(
+            HA_BASE + upstream_path,
+            headers={"Authorization": f"Bearer {HA.state.access_token}"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=30) as upstream:
+                body = upstream.read()
+                content_type = upstream.headers.get("Content-Type", "application/octet-stream")
+                if upstream.headers.get("Content-Encoding", "").lower() == "gzip":
+                    body = gzip.decompress(body)
+        except urllib.error.HTTPError as error:
+            if error.code == HTTPStatus.UNAUTHORIZED and retry:
+                self.refresh_access_token()
+                self.proxy_stream(upstream_path, retry=False)
+                return
+            self.send_error_json(502, f"Stream proxy unavailable: {error}")
+            return
+        except Exception as error:
+            self.send_error_json(502, f"Stream proxy unavailable: {error}")
+            return
+        if "mpegurl" in content_type or upstream_path.endswith(".m3u8"):
+            text = body.decode("utf-8", errors="replace")
+            text = text.replace("/api/hls/", "/api/station/ha-hls/")
+            body = text.encode()
+            content_type = "application/vnd.apple.mpegurl"
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Cache-Control", "no-store" if body[:7] == b"#EXTM3U" else "public, max-age=3")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def main() -> None:
+    threading.Thread(target=watch_lock_notifications, name="zwave-lock-log", daemon=True).start()
+    UI_DIR.mkdir(parents=True, exist_ok=True)
+    mimetypes.add_type("application/vnd.apple.mpegurl", ".m3u8")
+    server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    print(f"Xthings Station UI/API listening on 0.0.0.0:{PORT}")
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
+

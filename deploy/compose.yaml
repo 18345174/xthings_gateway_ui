@@ -1,0 +1,22 @@
+name: xthings-station
+
+services:
+  zwave-js:
+    image: zwavejs/zwave-js-ui:latest
+    container_name: zwave-js-ui
+    restart: unless-stopped
+    stop_signal: SIGINT
+    network_mode: host
+    environment:
+      TZ: Asia/Shanghai
+      SESSION_SECRET: ${ZWAVE_SESSION_SECRET}
+      ZWAVEJS_EXTERNAL_CONFIG: /usr/src/app/store/.config-db
+      ZWAVE_PORT: /dev/serial/by-id/usb-Silicon_Labs_J-Link_Pro_OB_000440337342-if00
+    volumes:
+      - ./data/zwave:/usr/src/app/store
+      - /dev:/dev
+    devices:
+      - /dev/ttyACM0:/dev/ttyACM0
+    labels:
+      io.xthings.station.service: zwave-js
+

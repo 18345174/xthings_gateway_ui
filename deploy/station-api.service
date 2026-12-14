@@ -1,0 +1,28 @@
+[Unit]
+Description=Xthings Station UI and API
+After=network-online.target docker.service matter-js.service
+Wants=network-online.target docker.service
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/xthings-station
+Environment=PYTHONUNBUFFERED=1
+Environment=STATION_HA_ENV_FILE=/opt/xthings-station/secrets/home-assistant-poc.env
+Environment=STATION_UI_DIR=/opt/xthings-station/station-ui
+Environment=STATION_PORT=4180
+ExecStartPre=/usr/bin/curl --fail --silent --output /dev/null --retry 60 --retry-delay 2 --retry-connrefused http://127.0.0.1:8123/auth/providers
+ExecStart=/opt/xthings-station/station-api-venv/bin/python /opt/xthings-station/station-api.py
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/xthings-station/data /opt/xthings-station/secrets
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target
+

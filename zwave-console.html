@@ -1,0 +1,1253 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Z-Wave 智能门锁控制中心</title>
+    <!-- 引入 Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- 引入 Inter 字体 -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+    <div id="addCodeModal" class="user-modal" hidden>
+        <form id="addCodeForm" class="user-modal-card">
+            <div class="user-modal-head">
+                <h3>添加用户</h3>
+                <button id="closeModalBtn" type="button" aria-label="关闭">×</button>
+            </div>
+            <div id="userMethodNotice" class="user-method-notice"></div>
+            <label>用户名称<input id="codeName" name="name" type="text" maxlength="32" required placeholder="例如：家人"></label>
+            <label>用户槽位<input id="codeSlot" name="slot" type="number" min="1" max="250" required placeholder="1 - 250"></label>
+            <div id="credentialFields" hidden>
+                <div class="user-method-card"><strong>User Credential CC</strong><span>支持用户名、PIN 和用户状态的完整管理。</span></div>
+                <label>PIN Code<input id="codePin" name="pin" type="password" inputmode="numeric" pattern="[0-9]{4,10}" minlength="4" maxlength="10" required placeholder="4 到 10 位数字"></label>
+                <label>有效期
+                    <select id="credentialType" name="credentialType">
+                        <option value="永久">永久</option>
+                        <option value="限时">限时</option>
+                    </select>
+                </label>
+            </div>
+            <div id="userCodeFields" hidden>
+                <div class="user-method-card"><strong>User Code CC</strong><span>该设备只支持数字用户码，Station 将直接写入 User Code 槽位。</span></div>
+                <label>用户码<input id="legacyCodePin" name="legacyPin" type="password" inputmode="numeric" pattern="[0-9]{4,10}" minlength="4" maxlength="10" placeholder="4 到 10 位数字"></label>
+            </div>
+            <div class="user-modal-actions">
+                <button id="cancelModalBtn" type="button">取消</button>
+                <button type="submit">添加</button>
+            </div>
+        </form>
+    </div>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', '"PingFang SC"', '"Microsoft YaHei"', 'sans-serif'],
+                    },
+                    boxShadow: {
+                        'soft': '0 4px 20px -2px rgba(15, 23, 42, 0.05)',
+                        'glow-emerald': '0 0 25px rgba(16, 185, 129, 0.35)',
+                        'glow-amber': '0 0 25px rgba(245, 158, 11, 0.35)',
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+
+        .station-shell {
+            display: flex;
+            flex-direction: column;
+            box-sizing: border-box;
+            min-height: 0;
+            overflow: hidden;
+        }
+        .station-lock { flex: 0 0 auto; }
+        .station-main {
+            flex: 1 1 auto;
+            min-height: 0;
+            width: 100%;
+            max-width: 80rem;
+            margin: 0 auto;
+            padding: 1.5rem 1.5rem 0;
+            display: flex;
+            flex-direction: column;
+            gap: 1.5rem;
+            box-sizing: border-box;
+        }
+        .station-bottom {
+            flex: 1 1 auto;
+            min-height: 0;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 1.5rem;
+            align-items: stretch;
+        }
+        .station-pane {
+            min-width: 0;
+            min-height: 0;
+            flex: 1 1 0;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            align-self: stretch;
+        }
+        .station-pane-body {
+            flex: 1 1 auto;
+            min-height: 0;
+            overflow-x: hidden;
+            overflow-y: scroll;
+        }
+        #activityLogList {
+            overflow-x: hidden;
+            overflow-y: scroll;
+        }
+        @media (min-width: 900px) {
+            .station-pane { flex-basis: calc(50% - 0.75rem); }
+        }
+        @media (max-width: 899px) {
+            .station-shell { height: auto; min-height: 100dvh; overflow: visible; }
+            .station-bottom { flex: none; }
+            .station-pane { min-height: 24rem; }
+        }
+
+        /* 自定义滚动条，保持卡片内部清爽 */
+        .custom-scrollbar::-webkit-scrollbar {
+            width: 5px;
+            height: 5px;
+        }
+        .custom-scrollbar::-webkit-scrollbar-track {
+            background: transparent;
+        }
+        .custom-scrollbar::-webkit-scrollbar-thumb {
+            background: #cbd5e1;
+            border-radius: 9999px;
+        }
+        .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+            background: #94a3b8;
+        }
+
+        /* 门锁发送指令时的脉冲波纹动画 */
+        @keyframes pulse-ring {
+            0% { transform: scale(0.95); opacity: 0.7; }
+            70% { transform: scale(1.15); opacity: 0; }
+            100% { transform: scale(1.15); opacity: 0; }
+        }
+        .animate-pulse-ring {
+            animation: pulse-ring 1.2s cubic-bezier(0.215, 0.61, 0.355, 1) infinite;
+        }
+
+        /* Toast 滑入动画 */
+        @keyframes toast-in {
+            from { transform: translateY(16px); opacity: 0; }
+            to { transform: translateY(0); opacity: 1; }
+        }
+        .toast-enter {
+            animation: toast-in 0.25s ease-out forwards;
+        }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-800 antialiased min-h-screen flex flex-col">
+    <style>
+        .station-shell {
+            display: flex;
+            flex-direction: column;
+            box-sizing: border-box;
+            min-height: 0;
+            overflow: hidden;
+        }
+        .station-lock { flex: 0 0 auto; }
+        .station-main {
+            flex: 1 1 auto;
+            min-height: 0;
+            width: 100%;
+            max-width: 80rem;
+            margin: 0 auto;
+            padding: 1.5rem 1.5rem 0;
+            display: flex;
+            flex-direction: column;
+            gap: 1.5rem;
+            box-sizing: border-box;
+        }
+        .station-bottom {
+            flex: 1 1 auto;
+            min-height: 0;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 1.5rem;
+            align-items: stretch;
+        }
+        .station-pane {
+            min-width: 0;
+            min-height: 0;
+            flex: 1 1 0;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            align-self: stretch;
+        }
+        .station-pane-body {
+            flex: 1 1 auto;
+            min-height: 0;
+            overflow-x: hidden;
+            overflow-y: scroll;
+        }
+        #activityLogList {
+            overflow-x: hidden;
+            overflow-y: scroll;
+        }
+        @media (min-width: 900px) {
+            .station-pane { flex-basis: calc(50% - 0.75rem); }
+        }
+        @media (max-width: 899px) {
+            .station-shell { height: auto; min-height: 100dvh; overflow: visible; }
+            .station-bottom { flex: none; }
+            .station-pane { min-height: 24rem; }
+        }
+    </style>
+
+
+    <!-- 1. 顶部导航栏 -->
+    <div id="lockCard" class="station-lock bg-white rounded-2xl shadow-soft border border-slate-200/70 p-6 flex flex-col items-center relative">
+                    <!-- 卡片顶部设备名称与状态标签 -->
+                    <div class="w-full flex items-center justify-between mb-6 gap-3">
+                        <div class="flex items-center gap-3 min-w-0">
+                            <button type="button" onclick="window.showStationView?.('devices')" class="inline-flex items-center gap-1 h-9 px-3 rounded-xl border border-slate-200 bg-white text-sm font-medium text-slate-600 hover:text-indigo-600">
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg>
+                                返回
+                            </button>
+                            <div class="min-w-0 text-left">
+                                <h2 id="lockTitle" class="text-lg font-bold text-slate-900">前门主锁 #14</h2>
+                                <p id="lockLocation" class="text-xs text-slate-500 mt-0.5">一楼玄关入口 · Z-Wave Plus</p>
+                            </div>
+                        </div>
+                        <button id="lockSettingsBtn" type="button" aria-label="设置" class="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-500 hover:text-indigo-600 hover:border-indigo-200">
+                            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+                        </button>
+                    </div>
+
+                    <!-- 圆形核心控制大按钮 -->
+                    <div class="relative my-2 flex items-center justify-center">
+                        <!-- 通信延迟时的波纹层 -->
+                        <div id="lockPulseRing" class="hidden absolute inset-0 rounded-full bg-indigo-400/30 animate-pulse-ring"></div>
+                        
+                        <button id="lockToggleBtn" type="button"
+                            class="relative z-10 w-44 h-44 sm:w-48 sm:h-48 rounded-full flex flex-col items-center justify-center transition-all duration-300 focus:outline-none focus:ring-4 focus:ring-offset-4 active:scale-95 shadow-glow-emerald bg-gradient-to-b from-emerald-500 to-emerald-600 text-white border-4 border-emerald-100">
+                            <span id="lockLoadingRing" class="lock-loading-ring" hidden></span>
+                            <!-- 锁图标容器 -->
+                            <div id="lockIconContainer" class="mb-2 transition-transform duration-300">
+                                <!-- JS 动态插入 SVG -->
+                            </div>
+                            <span id="lockBtnLabel" class="text-xl font-bold tracking-wide">Locked</span>
+                            <span id="lockBtnSubLabel" class="text-xs opacity-90 mt-1"></span>
+                        </button>
+                    </div>
+
+                    <!-- 实时传感状态栏 -->
+                    <div class="w-full grid grid-cols-3 gap-3 mt-7 pt-5 border-t border-slate-100">
+                        <!-- 门磁状态（支持点击模拟开关门） -->
+                        <button id="doorSensorBtn" type="button" title="点击模拟开关门状态"
+                            class="flex flex-col items-center justify-center p-2.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200/60 transition text-center group">
+                            <div class="flex items-center gap-1.5 text-xs text-slate-500 mb-1">
+                                <svg class="w-3.5 h-3.5 text-slate-400 group-hover:text-indigo-500 transition" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4"/>
+                                </svg>
+                                门磁状态
+                            </div>
+                            <span id="doorSensorText" class="text-sm font-semibold text-emerald-600">门已关闭</span>
+                            <span class="text-[10px] text-slate-400 mt-0.5">点击模拟测试</span>
+                        </button>
+
+                        <!-- 电池电量 -->
+                        <div class="flex flex-col items-center justify-center p-2.5 rounded-xl bg-slate-50 border border-slate-200/60 text-center">
+                            <div class="text-xs text-slate-500 mb-1">电池电量</div>
+                            <div class="flex items-center gap-1">
+                                <span id="batteryText" class="text-sm font-bold text-slate-800">86%</span>
+                            </div>
+                            <div class="w-full bg-slate-200 rounded-full h-1.5 mt-1.5 overflow-hidden">
+                                <div id="batteryBar" class="bg-emerald-500 h-1.5 rounded-full transition-all duration-500" style="width: 86%"></div>
+                            </div>
+                        </div>
+
+                        <!-- 最后活动时间 -->
+                        <div class="flex flex-col items-center justify-center p-2.5 rounded-xl bg-slate-50 border border-slate-200/60 text-center">
+                            <div class="text-xs text-slate-500 mb-1">最后活动</div>
+                            <span id="lastActiveTime" class="text-sm font-semibold text-slate-800">10:42</span>
+                            <span id="lastActiveDesc" class="text-[10px] text-slate-400 mt-0.5 truncate max-w-full">自动上锁</span>
+                        </div>
+                    </div>
+                </div>
+<div id="quickSettings" class="station-pane bg-white rounded-2xl shadow-soft border border-slate-200/70 p-6">
+                    <div class="flex items-center justify-between mb-4">
+                        <h3 class="text-base font-bold text-slate-900 flex items-center gap-2">
+                            <svg class="w-5 h-5 text-indigo-600" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a4 4 0 00-4-4h-1M9 20H4v-2a4 4 0 014-4h1m6-6a4 4 0 11-8 0 4 4 0 018 0zm6 8a3 3 0 10-6 0"/></svg>
+                            用户管理
+                        </h3>
+                        <button id="addUserBtn" type="button" class="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700">
+                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+                            添加用户
+                        </button>
+                    </div>
+                    <div id="userCodesList" class="station-pane-body space-y-2 custom-scrollbar pr-1"></div>
+                </div>
+<div id="activityLog" class="station-pane bg-white rounded-2xl shadow-soft border border-slate-200/70 p-6">
+                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+                        <h3 class="text-base font-bold text-slate-900 flex items-center gap-2">
+                            <svg class="w-5 h-5 text-indigo-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/>
+                            </svg>
+                            实时活动日志
+                        </h3>
+
+                        <!-- 日志筛选标签 -->
+                        <div class="flex items-center gap-1 bg-slate-100 p-1 rounded-xl self-start sm:self-auto" id="logFilterGroup">
+                            <button type="button" data-filter="all" class="log-filter-btn px-3 py-1 text-xs font-medium rounded-lg transition">全部</button>
+                            <button type="button" data-filter="unlock" class="log-filter-btn px-3 py-1 text-xs font-medium rounded-lg transition">开锁</button>
+                            <button type="button" data-filter="lock" class="log-filter-btn px-3 py-1 text-xs font-medium rounded-lg transition">上锁</button>
+                            <button type="button" data-filter="alert" class="log-filter-btn px-3 py-1 text-xs font-medium rounded-lg transition">警报</button>
+                            <button type="button" data-filter="event" class="log-filter-btn px-3 py-1 text-xs font-medium rounded-lg transition">事件</button>
+                        </div>
+                    </div>
+
+                    <!-- 日志列表容器 -->
+                    <div id="activityLogList" class="station-pane-body custom-scrollbar pr-1">
+                        <!-- 由 JS 动态渲染 -->
+                    </div>
+                </div>
+    </div>
+
+
+    <!-- Toast 通知容器 -->
+    <div id="toastContainer" class="fixed bottom-5 right-5 z-50 flex flex-col gap-2 max-w-xs sm:max-w-sm pointer-events-none"></div>
+
+    <!-- 核心交互脚本 -->
+    <script>
+      function mountZwaveConsole() {
+        /**
+         * 模拟多台 Z-Wave 智能门锁的完整状态数据
+         */
+        const devicesData = {
+            lock_14: {
+                id: 'lock_14',
+                name: '前门主锁 #14',
+                location: '一楼玄关入口 · Z-Wave Plus',
+                isLocked: true,
+                doorClosed: true,
+                battery: 86,
+                lastActiveTime: '10:42',
+                lastActiveDesc: '自动上锁',
+                autoLock: true,
+                autoLockDelay: 60,
+                vacationMode: false,
+                silentMode: false,
+                tamperAlert: false,
+                signalBars: 4,
+                diagnostics: {
+                    nodeId: '#14 (0x0E)',
+                    model: 'Yale Assure Lock 2',
+                    firmware: 'v2.14.0',
+                    security: 'S2 Access Control',
+                    rssi: '-58 dBm',
+                    hops: '0 跳 (直连网关)'
+                },
+                userCodes: [],
+                logs: [
+                    { id: 101, type: 'lock', title: '门锁已自动上锁', method: '自动上锁', time: '今天 10:42' },
+                    { id: 102, type: 'unlock', title: '家人 (李女士) 验证开锁', method: '键盘密码', time: '今天 10:40' },
+                    { id: 103, type: 'lock', title: '门锁已手动锁定', method: '室内旋钮', time: '今天 08:15' },
+                    { id: 104, type: 'unlock', title: '远程控制中心解锁', method: 'Z-Wave 远程', time: '昨天 21:08' }
+                ]
+            },
+            lock_18: {
+                id: 'lock_18',
+                name: '后院门锁 #18',
+                location: '一楼花园露台 · Z-Wave Plus',
+                isLocked: false,
+                doorClosed: true,
+                battery: 62,
+                lastActiveTime: '09:15',
+                lastActiveDesc: '室内旋钮解锁',
+                autoLock: false,
+                autoLockDelay: 30,
+                vacationMode: false,
+                silentMode: true,
+                tamperAlert: false,
+                signalBars: 3,
+                diagnostics: {
+                    nodeId: '#18 (0x12)',
+                    model: 'Schlage Connect BE469',
+                    firmware: 'v1.8.3',
+                    security: 'S2 Access Control',
+                    rssi: '-71 dBm',
+                    hops: '1 跳 (经由客厅插座 #05)'
+                },
+                userCodes: [],
+                logs: [
+                    { id: 201, type: 'unlock', title: '室内旋钮手动解锁', method: '室内旋钮', time: '今天 09:15' },
+                    { id: 202, type: 'lock', title: '夜间安防联动上锁', method: 'Z-Wave 远程', time: '昨天 23:00' }
+                ]
+            },
+            lock_22: {
+                id: 'lock_22',
+                name: '车库侧门 #22',
+                location: '地下车库通道 · Z-Wave 700',
+                isLocked: true,
+                doorClosed: true,
+                battery: 24,
+                lastActiveTime: '昨天 19:30',
+                lastActiveDesc: '键盘密码上锁',
+                autoLock: true,
+                autoLockDelay: 180,
+                vacationMode: true,
+                silentMode: false,
+                tamperAlert: false,
+                signalBars: 2,
+                diagnostics: {
+                    nodeId: '#22 (0x16)',
+                    model: 'Kwikset Home Connect 620',
+                    firmware: 'v3.02.1',
+                    security: 'S2 Access Control',
+                    rssi: '-82 dBm',
+                    hops: '2 跳 (经由 #05 → #11)'
+                },
+                userCodes: [],
+                logs: [
+                    { id: 301, type: 'alert', title: '电池电量低于 25%，请及时更换', method: '系统监测', time: '今天 07:00' },
+                    { id: 302, type: 'lock', title: '一键锁定门栓', method: '键盘密码', time: '昨天 19:30' }
+                ]
+            }
+        };
+
+        // 当前全局状态
+        let currentDeviceId = 'lock_14';
+        let currentLogFilter = 'all';
+        let isSendingCommand = false;
+        let pendingLockAction = null;
+
+        // DOM 元素引用
+        const els = {
+            deviceSelector: document.getElementById('deviceSelector'),
+            navSignalBars: document.getElementById('navSignalBars'),
+            lockTitle: document.getElementById('lockTitle'),
+            lockLocation: document.getElementById('lockLocation'),
+            lockToggleBtn: document.getElementById('lockToggleBtn'),
+            lockPulseRing: document.getElementById('lockPulseRing'),
+            lockIconContainer: document.getElementById('lockIconContainer'),
+            lockBtnLabel: document.getElementById('lockBtnLabel'),
+            lockBtnSubLabel: document.getElementById('lockBtnSubLabel'),
+            doorSensorBtn: document.getElementById('doorSensorBtn'),
+            doorSensorText: document.getElementById('doorSensorText'),
+            batteryText: document.getElementById('batteryText'),
+            batteryBar: document.getElementById('batteryBar'),
+            lastActiveTime: document.getElementById('lastActiveTime'),
+            lastActiveDesc: document.getElementById('lastActiveDesc'),
+            toggleAutoLock: document.getElementById('toggleAutoLock'),
+            autoLockDelayRow: document.getElementById('autoLockDelayRow'),
+            toggleVacation: document.getElementById('toggleVacation'),
+            toggleSilent: document.getElementById('toggleSilent'),
+            tamperIconBg: document.getElementById('tamperIconBg'),
+            tamperStatusText: document.getElementById('tamperStatusText'),
+            testTamperBtn: document.getElementById('testTamperBtn'),
+            userCodesList: document.getElementById('userCodesList'),
+            activityLogList: document.getElementById('activityLogList'),
+            diagNodeId: document.getElementById('diagNodeId'),
+            diagModel: document.getElementById('diagModel'),
+            diagFirmware: document.getElementById('diagFirmware'),
+            diagSecurity: document.getElementById('diagSecurity'),
+            diagRssi: document.getElementById('diagRssi'),
+            diagHops: document.getElementById('diagHops'),
+            toggleDiagBtn: document.getElementById('toggleDiagBtn'),
+            diagContent: document.getElementById('diagContent'),
+            diagChevron: document.getElementById('diagChevron'),
+            refreshNodeBtn: document.getElementById('refreshNodeBtn'),
+            healNodeBtn: document.getElementById('healNodeBtn'),
+            addCodeModal: document.getElementById('addCodeModal'),
+            openAddCodeModalBtn: document.getElementById('openAddCodeModalBtn'),
+            closeModalBtn: document.getElementById('closeModalBtn'),
+            cancelModalBtn: document.getElementById('cancelModalBtn'),
+            addCodeForm: document.getElementById('addCodeForm'),
+            codeName: document.getElementById('codeName'),
+            codeSlot: document.getElementById('codeSlot'),
+            codePin: document.getElementById('codePin'),
+            legacyCodePin: document.getElementById('legacyCodePin'),
+            credentialFields: document.getElementById('credentialFields'),
+            userCodeFields: document.getElementById('userCodeFields'),
+            userMethodNotice: document.getElementById('userMethodNotice'),
+            credentialType: document.getElementById('credentialType'),
+            generatePinBtn: document.getElementById('generatePinBtn'),
+            toastContainer: document.getElementById('toastContainer')
+        };
+
+        // 获取当前选中设备对象
+        function getCurrentDevice() {
+            return devicesData[currentDeviceId];
+        }
+
+        // 获取当前格式化时间 (HH:MM)
+        function getCurrentTimeStr() {
+            const now = new Date();
+            return now.toTimeString().slice(0, 5);
+        }
+
+        /**
+         * 显示 Toast 提示
+         * @param {string} message 提示内容
+         * @param {'success'|'info'|'warning'|'error'} type 类型
+         */
+        function showToast(message, type = 'info') {
+            const colors = {
+                success: 'bg-emerald-600 text-white',
+                info: 'bg-slate-800 text-white',
+                warning: 'bg-amber-500 text-white',
+                error: 'bg-rose-600 text-white'
+            };
+            const toast = document.createElement('div');
+            toast.className = `toast-enter pointer-events-auto px-4 py-3 rounded-xl shadow-lg text-xs sm:text-sm font-medium flex items-center gap-2 ${colors[type] || colors.info}`;
+            toast.innerHTML = `<span>${message}</span>`;
+            if (!els.toastContainer) {
+                els.toastContainer = document.createElement('div');
+                els.toastContainer.id = 'toastContainer';
+                els.toastContainer.className = 'fixed bottom-5 right-5 z-50 flex flex-col gap-2 max-w-xs sm:max-w-sm pointer-events-none';
+                document.body.appendChild(els.toastContainer);
+            }
+            const toastContainer = els.toastContainer || document.getElementById('toastContainer');
+            if (!toastContainer) return;
+            els.toastContainer = toastContainer;
+            toastContainer.appendChild(toast);
+
+            setTimeout(() => {
+                toast.style.opacity = '0';
+                toast.style.transform = 'translateY(8px)';
+                toast.style.transition = 'all 0.25s ease';
+                setTimeout(() => toast.remove(), 250);
+            }, 3000);
+        }
+
+        /**
+         * 写入一条新的活动日志
+         */
+        function addLog(type, title, method) {
+            const dev = getCurrentDevice();
+            const timeStr = getCurrentTimeStr();
+            dev.logs.unshift({
+                id: Date.now(),
+                type,
+                title,
+                method,
+                time: `今天 ${timeStr}`
+            });
+            dev.lastActiveTime = timeStr;
+            dev.lastActiveDesc = method;
+            renderSensorStatus();
+            renderActivityLogs();
+        }
+
+        /**
+         * 渲染顶部信号强度条
+         */
+        function renderSignalBars(level) {
+            const heights = ['h-1.5', 'h-2', 'h-2.5', 'h-3.5'];
+            if (!els.navSignalBars) return;
+            els.navSignalBars.innerHTML = heights.map((h, idx) => {
+                const active = idx < level;
+                return `<span class="w-1 rounded-xs ${h} ${active ? 'bg-emerald-500' : 'bg-slate-300'}"></span>`;
+            }).join('');
+        }
+
+        /**
+         * 渲染门锁核心控制按钮与状态
+         */
+        function renderLockCore() {
+            const dev = getCurrentDevice();
+            els.lockTitle.textContent = dev.name;
+            els.lockLocation.textContent = dev.location;
+            renderSignalBars(dev.signalBars);
+
+            if (isSendingCommand) {
+                const locking = pendingLockAction !== 'unlock';
+                els.lockPulseRing.classList.add('hidden');
+                document.getElementById('lockLoadingRing')?.removeAttribute('hidden');
+                els.lockToggleBtn.className = locking
+                    ? 'relative z-10 w-44 h-44 sm:w-48 sm:h-48 rounded-full flex flex-col items-center justify-center transition-all duration-300 focus:outline-none bg-gradient-to-b from-emerald-500 to-emerald-600 text-white border-4 border-emerald-100 cursor-wait'
+                    : 'relative z-10 w-44 h-44 sm:w-48 sm:h-48 rounded-full flex flex-col items-center justify-center transition-all duration-300 focus:outline-none bg-gradient-to-b from-amber-500 to-orange-500 text-white border-4 border-amber-100 cursor-wait';
+                els.lockIconContainer.innerHTML = locking
+                    ? `<svg class="w-14 h-14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>`
+                    : `<svg class="w-14 h-14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z"/></svg>`;
+                els.lockBtnLabel.textContent = locking ? 'Locking' : 'Unlocking';
+                els.lockBtnSubLabel.textContent = '';
+                return;
+            }
+
+            els.lockPulseRing.classList.add('hidden');
+            document.getElementById('lockLoadingRing')?.setAttribute('hidden', '');
+            if (dev.isLocked) {
+                els.lockToggleBtn.className = 'relative z-10 w-44 h-44 sm:w-48 sm:h-48 rounded-full flex flex-col items-center justify-center transition-all duration-300 focus:outline-none focus:ring-4 focus:ring-emerald-200 active:scale-95 shadow-glow-emerald bg-gradient-to-b from-emerald-500 to-emerald-600 hover:from-emerald-400 hover:to-emerald-600 text-white border-4 border-emerald-100 cursor-pointer';
+                els.lockIconContainer.innerHTML = `
+                    <svg class="w-16 h-16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/>
+                    </svg>`;
+                els.lockBtnLabel.textContent = 'Locked';
+                els.lockBtnSubLabel.textContent = '';
+            } else {
+                els.lockToggleBtn.className = 'relative z-10 w-44 h-44 sm:w-48 sm:h-48 rounded-full flex flex-col items-center justify-center transition-all duration-300 focus:outline-none focus:ring-4 focus:ring-amber-200 active:scale-95 shadow-glow-amber bg-gradient-to-b from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-500 text-white border-4 border-amber-100 cursor-pointer';
+                els.lockIconContainer.innerHTML = `
+                    <svg class="w-16 h-16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z"/>
+                    </svg>`;
+                els.lockBtnLabel.textContent = 'Unlocked';
+                els.lockBtnSubLabel.textContent = '';
+            }
+        }
+
+        /**
+         * 渲染实时传感状态栏
+         */
+        function renderSensorStatus() {
+            const dev = getCurrentDevice();
+            // 门磁
+            if (dev.doorClosed) {
+                els.doorSensorText.textContent = '门已关闭';
+                els.doorSensorText.className = 'text-sm font-semibold text-emerald-600';
+            } else {
+                els.doorSensorText.textContent = '门已打开';
+                els.doorSensorText.className = 'text-sm font-semibold text-amber-600';
+            }
+
+            // 电量
+            els.batteryText.textContent = `${dev.battery}%`;
+            els.batteryBar.style.width = `${dev.battery}%`;
+            if (dev.battery > 50) {
+                els.batteryBar.className = 'bg-emerald-500 h-1.5 rounded-full transition-all duration-500';
+            } else if (dev.battery > 25) {
+                els.batteryBar.className = 'bg-amber-500 h-1.5 rounded-full transition-all duration-500';
+            } else {
+                els.batteryBar.className = 'bg-rose-500 h-1.5 rounded-full transition-all duration-500';
+            }
+
+            // 最后活动
+            els.lastActiveTime.textContent = dev.lastActiveTime;
+            els.lastActiveDesc.textContent = dev.lastActiveDesc;
+        }
+
+        /**
+         * 辅助函数：更新开关 UI 状态
+         */
+        function updateSwitchUI(btn, checked) {
+            btn.setAttribute('aria-checked', String(checked));
+            const knob = btn.querySelector('span');
+            if (checked) {
+                btn.classList.remove('bg-slate-200');
+                btn.classList.add('bg-indigo-600');
+                knob.classList.remove('translate-x-0');
+                knob.classList.add('translate-x-5');
+            } else {
+                btn.classList.remove('bg-indigo-600');
+                btn.classList.add('bg-slate-200');
+                knob.classList.remove('translate-x-5');
+                knob.classList.add('translate-x-0');
+            }
+        }
+
+        /**
+         * 渲染快捷安全设置
+         */
+        function renderSecuritySettings() {
+            if (!els.toggleAutoLock) return;
+            const dev = getCurrentDevice();
+            updateSwitchUI(els.toggleAutoLock, dev.autoLock);
+            updateSwitchUI(els.toggleVacation, dev.vacationMode);
+            updateSwitchUI(els.toggleSilent, dev.silentMode);
+
+            // 自动上锁延迟行
+            els.autoLockDelayRow.style.opacity = dev.autoLock ? '1' : '0.45';
+            els.autoLockDelayRow.style.pointerEvents = dev.autoLock ? 'auto' : 'none';
+            document.querySelectorAll('.delay-btn').forEach(btn => {
+                const isSelected = Number(btn.dataset.delay) === dev.autoLockDelay;
+                btn.className = isSelected
+                    ? 'delay-btn px-2.5 py-1 text-xs font-semibold rounded-lg bg-indigo-600 text-white shadow-xs transition'
+                    : 'delay-btn px-2.5 py-1 text-xs font-medium rounded-lg bg-white text-slate-600 border border-slate-200 hover:bg-slate-100 transition';
+            });
+
+            // 防撬警报状态
+            if (dev.tamperAlert) {
+                els.tamperIconBg.className = 'w-8 h-8 rounded-lg bg-rose-100 text-rose-600 flex items-center justify-center animate-pulse';
+                els.tamperStatusText.textContent = '警报触发！检测到异常震动/撬锁';
+                els.tamperStatusText.className = 'text-xs text-rose-600 font-bold';
+                els.testTamperBtn.textContent = '消除警报';
+                els.testTamperBtn.className = 'text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white transition';
+            } else {
+                els.tamperIconBg.className = 'w-8 h-8 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center';
+                els.tamperStatusText.textContent = '传感器正常 · 无异常触发';
+                els.tamperStatusText.className = 'text-xs text-emerald-600 font-medium';
+                els.testTamperBtn.textContent = '模拟警报';
+                els.testTamperBtn.className = 'text-xs font-medium px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 transition';
+            }
+        }
+
+        /**
+         * 渲染用户密码槽位列表
+         */
+        function renderUserCodes() {
+            if (!els.userCodesList) return;
+            const dev = getCurrentDevice();
+            if (dev.userCodes.length === 0) {
+                els.userCodesList.innerHTML = `<div class="user-empty">暂无用户</div>`;
+                return;
+            }
+
+            const typeBadgeMap = {
+                '永久': 'bg-indigo-50 text-indigo-700 border-indigo-100',
+                '限时': 'bg-amber-50 text-amber-700 border-amber-100',
+                '一次性': 'bg-purple-50 text-purple-700 border-purple-100'
+            };
+
+            els.userCodesList.innerHTML = dev.userCodes.map(code => {
+                const badgeClass = typeBadgeMap[code.type] || 'bg-slate-100 text-slate-600';
+                const maskedPin = code.pin ? '•'.repeat(Math.max(0, code.pin.length - 2)) + code.pin.slice(-2) : '已设置';
+                return `
+                    <div class="flex items-center justify-between p-3 rounded-xl border border-slate-200/70 bg-slate-50/60 hover:bg-slate-50 transition">
+                        <div class="flex items-center gap-3 min-w-0">
+                            <span class="flex-shrink-0 w-12 text-center py-1 rounded-lg bg-white border border-slate-200 text-xs font-bold text-slate-600">
+                                Slot ${code.slot}
+                            </span>
+                            <div class="min-w-0">
+                                <div class="flex items-center gap-2 flex-wrap">
+                                    <span class="text-sm font-semibold text-slate-800 truncate ${!code.enabled ? 'line-through text-slate-400' : ''}">${code.name.replace(/[&<>"']/g, (ch) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#039;"}[ch]))}</span>
+                                    <span class="px-2 py-0.5 text-[11px] font-medium rounded-md border ${badgeClass}">${code.type}</span>
+                                </div>
+                                <div class="text-xs text-slate-400 font-mono mt-0.5">PIN: ${maskedPin}</div>
+                                <div class="mt-2 flex flex-wrap items-center gap-1.5">
+                                    ${(dev.fingerprints || []).filter((fingerprint) => fingerprint.user_id === code.slot).map((fingerprint) => `
+                                        <span class="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-600">
+                                            指纹 ${fingerprint.slot}
+                                            <button type="button" data-fingerprint-action="edit" data-user-id="${code.slot}" data-fingerprint-slot="${fingerprint.slot}" class="text-indigo-600 hover:text-indigo-800" title="重新录入指纹">编辑</button>
+                                            <button type="button" data-fingerprint-action="delete" data-user-id="${code.slot}" data-fingerprint-slot="${fingerprint.slot}" class="text-rose-600 hover:text-rose-800" title="删除指纹">删除</button>
+                                        </span>`).join('')}
+                                    <button type="button" data-fingerprint-action="add" data-user-id="${code.slot}" class="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-600 hover:border-indigo-300 hover:text-indigo-700">添加指纹</button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="flex items-center gap-3 flex-shrink-0 ml-2">
+                            <!-- 启用开关 -->
+                            <button type="button" data-user-toggle="${code.slot}" title="${code.enabled ? '点击禁用' : '点击启用'}"
+                                class="relative inline-flex h-5 w-9 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${code.enabled ? 'bg-emerald-500' : 'bg-slate-300'}">
+                                <span class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition duration-200 ${code.enabled ? 'translate-x-4' : 'translate-x-0'}"></span>
+                            </button>
+                            <!-- 删除按钮 -->
+                            <button type="button" onclick="deleteUserCode(${code.slot})" title="删除此密码槽位"
+                                class="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition">
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>
+                                </svg>
+                            </button>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        /**
+         * 渲染实时活动日志
+         */
+
+        function haLockLog(label) {
+            return `fired Notification CC 'notification' event 'Access Control': '${label}'`;
+        }
+
+        function logLabel(title) {
+            const matched = String(title || '').match(/^fired Notification CC 'notification' event '[^']+': '([^']+)'$/);
+            return matched ? matched[1] : String(title || '');
+        }
+
+        function describeLog(entry) {
+            const message = String((entry && (entry.message || entry.title)) || '');
+            const rawLabelMatch = message.match(/^fired Notification CC 'notification' event '[^']+': '([^']+)'$/);
+            const rawLabel = rawLabelMatch ? rawLabelMatch[1] : '';
+            const rawKnown = {
+                'Manual lock operation': { type: 'lock', title: '上锁' },
+                'Manual unlock operation': { type: 'unlock', title: '开锁' },
+                'RF lock operation': { type: 'lock', title: '上锁' },
+                'RF unlock operation': { type: 'unlock', title: '开锁' },
+                'Keypad lock operation': { type: 'lock', title: '上锁' },
+                'Keypad unlock operation': { type: 'unlock', title: '开锁' },
+                'Credential lock operation': { type: 'lock', title: '凭据上锁' },
+                'Credential unlock operation': { type: 'unlock', title: '凭据开锁' },
+                'Lock jammed': { type: 'alert', title: '门锁卡住' },
+                'Duplicate user code rejected': { type: 'alert', title: '用户码重复，添加失败' },
+                'Credential access denied': { type: 'alert', title: '凭据访问被拒绝' },
+                'Credential schedule inactive': { type: 'alert', title: '凭据不在有效时间内' },
+                'Credential entry incomplete': { type: 'alert', title: '凭据输入不完整' },
+                'Invalid credential used': { type: 'alert', title: '无效凭据' },
+                'All user codes deleted': { type: 'event', title: '所有用户码已删除' },
+                'Single user code deleted': { type: 'event', title: '单个用户码已删除' },
+                'New user code added': { type: 'event', title: '新增用户码' },
+                'Access control event': { type: 'event', title: '访问控制事件' },
+                'Unknown event': { type: 'event', title: '访问控制事件' }
+            };
+            if (rawKnown[rawLabel]) return rawKnown[rawLabel];
+            const known = {
+                'Lock command accepted': { type: 'lock', title: haLockLog('RF lock operation') },
+                'Unlock command accepted': { type: 'unlock', title: haLockLog('RF unlock operation') },
+                'RF 上锁': { type: 'lock', title: haLockLog('RF lock operation') },
+                'RF 开锁': { type: 'unlock', title: haLockLog('RF unlock operation') },
+                '手动上锁': { type: 'lock', title: haLockLog('Manual lock operation') },
+                '手动开锁': { type: 'unlock', title: haLockLog('Manual unlock operation') },
+                '键盘上锁': { type: 'lock', title: haLockLog('Keypad lock operation') },
+                '键盘开锁': { type: 'unlock', title: haLockLog('Keypad unlock operation') },
+                '自动上锁': { type: 'lock', title: haLockLog('Auto lock locked operation') },
+                '手动未完全上锁': { type: 'alert', title: haLockLog('Manual not fully locked operation') },
+                'RF 未完全上锁': { type: 'alert', title: haLockLog('RF not fully locked operation') },
+                '自动上锁未完成': { type: 'alert', title: haLockLog('Auto lock not fully locked operation') },
+                '门锁卡住': { type: 'alert', title: haLockLog('Lock jammed') }
+            };
+            if (known[message]) return known[message];
+            if (/^lock command failed/i.test(message)) return { type: 'alert', title: '上锁失败' };
+            if (/^unlock command failed/i.test(message)) return { type: 'alert', title: '开锁失败' };
+            const type = (entry && (entry.kind === 'alert' || entry.type === 'alert')) || /失败|卡住|未完成|error|fail/i.test(message)
+                ? 'alert'
+                : (entry && (entry.kind === 'unlock' || entry.type === 'unlock')) || /开锁|unlock/i.test(message)
+                    ? 'unlock'
+                    : (entry && (entry.kind === 'event' || entry.type === 'event')) ? 'event' : 'event';
+            return { type, title: message || '设备事件' };
+        }
+
+        function formatLogTime(value) {
+            const date = new Date(value || '');
+            if (Number.isNaN(date.getTime())) return value || '';
+            const pad = (part) => String(part).padStart(2, '0');
+            return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+        }
+
+        function activityFields(log) {
+            const label = logLabel(log.title);
+            const source = /^(Keypad|Manual|RF|Auto lock|Credential) /i.exec(label)?.[1];
+            const method = log.operation_method || (source === 'Auto lock' ? 'Auto Lock' : source || (log.type === 'event' ? '设备事件' : '设备操作'));
+            let result = log.type === 'unlock' ? '开锁' : '上锁';
+            if (log.type === 'alert') result = '警报';
+            if (log.type === 'event') result = log.title || '设备事件';
+            if (log.type === 'alert') {
+                result = /not fully locked/i.test(label) ? 'Not fully locked'
+                    : /jammed/i.test(label) ? 'Lock jammed'
+                    : /开锁|unlock/i.test(label) ? 'Unlock failed' : 'Lock failed';
+            }
+            return { result, method };
+        }
+
+        let lastLogView, lastLogFilter, newestLog;
+        function renderActivityLogs() {
+            const dev = getCurrentDevice();
+
+            // 更新筛选按钮样式
+            document.querySelectorAll('.log-filter-btn').forEach(btn => {
+                const active = btn.dataset.filter === currentLogFilter;
+                btn.className = active
+                    ? 'log-filter-btn px-3 py-1 text-xs font-semibold rounded-lg bg-white text-indigo-600 shadow-xs transition'
+                    : 'log-filter-btn px-3 py-1 text-xs font-medium rounded-lg text-slate-500 hover:text-slate-700 transition';
+            });
+
+            const filtered = currentLogFilter === 'all'
+                ? dev.logs
+                : dev.logs.filter(log => log.type === currentLogFilter);
+
+            const list = els.activityLogList;
+            const view = JSON.stringify([currentLogFilter, filtered]);
+            if (lastLogView === view) return;
+            const first = filtered[0];
+            const highlight = first && currentLogFilter === lastLogFilter &&
+                (!newestLog || Date.parse(first.time) > Date.parse(newestLog.time));
+            if (currentLogFilter !== lastLogFilter) list.scrollTop = 0;
+            lastLogView = view;
+            lastLogFilter = currentLogFilter;
+            newestLog = first;
+            if (filtered.length === 0) {
+                els.activityLogList.innerHTML = `<div class="text-center py-8 text-sm text-slate-400">当前筛选条件下暂无活动记录</div>`;
+                return;
+            }
+
+            const iconMap = {
+                lock: `<div class="w-8 h-8 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center flex-shrink-0"><svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg></div>`,
+                unlock: `<div class="w-8 h-8 rounded-full bg-amber-50 text-amber-600 flex items-center justify-center flex-shrink-0"><svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z"/></svg></div>`,
+                alert: `<div class="w-8 h-8 rounded-full bg-rose-50 text-rose-600 flex items-center justify-center flex-shrink-0"><svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg></div>`,
+                event: `<div class="w-8 h-8 rounded-full bg-sky-50 text-sky-600 flex items-center justify-center flex-shrink-0"><svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg></div>`
+            };
+
+            const header = `<div class="log-columns"><span>操作结果</span><span>操作方式</span><span>操作用户</span><span>操作时间</span></div>`;
+            list.innerHTML = header + filtered.map((log, index) => {
+                const { result, method } = activityFields(log);
+                return `<div class="log-row${highlight && !index ? ' log-new' : ''}" data-kind="${log.type}">
+                    <div class="log-result">${iconMap[log.type] || ''}<span>${result}</span></div>
+                    <span class="log-method" data-source="${method}">${method}</span>
+                    <span class="log-user"></span>
+                    <time class="log-time"></time>
+                </div>`;
+            }).join('');
+            list.querySelectorAll('.log-row').forEach((row, i) => {
+                const log = filtered[i];
+                row.querySelector('.log-user').textContent = log.userName || '—';
+                row.querySelector('time').textContent = formatLogTime(log.time);
+            });
+        }
+
+        /**
+         * 渲染底部 Z-Wave 节点诊断信息
+         */
+        function renderDiagnostics() {
+            if (!els.diagNodeId) return;
+            const diag = getCurrentDevice().diagnostics;
+            els.diagNodeId.textContent = diag.nodeId;
+            els.diagModel.textContent = diag.model;
+            els.diagModel.title = diag.model;
+            els.diagFirmware.textContent = diag.firmware;
+            els.diagSecurity.textContent = diag.security;
+            els.diagRssi.textContent = diag.rssi;
+            els.diagHops.textContent = diag.hops;
+        }
+
+        /**
+         * 完整刷新整个页面视图
+         */
+        function renderAll() {
+            renderLockCore();
+            renderSensorStatus();
+            renderSecuritySettings();
+            renderUserCodes();
+            renderActivityLogs();
+            renderDiagnostics();
+        }
+
+        // ==================== 事件监听与交互逻辑 ====================
+
+        // 1. 切换门锁设备
+        els.deviceSelector?.addEventListener('change', (e) => {
+            currentDeviceId = e.target.value;
+            currentLogFilter = 'all';
+            renderAll();
+            showToast(`已切换至 ${getCurrentDevice().name}`, 'info');
+        });
+
+        // 2. 点击门锁核心大按钮（模拟 0.8s Z-Wave 通信延迟）
+        els.lockToggleBtn.addEventListener('click', () => {
+            if (typeof window.stationLockCommand === 'function') {
+                window.stationLockCommand();
+                return;
+            }
+            if (isSendingCommand) return;
+            const dev = getCurrentDevice();
+
+            // 如果门处于打开状态且尝试上锁，给出友好提示
+            if (!dev.isLocked && !dev.doorClosed) {
+                showToast('门磁检测到门未关闭，无法执行上锁！', 'warning');
+                return;
+            }
+
+            isSendingCommand = true;
+            renderLockCore();
+
+            setTimeout(() => {
+                isSendingCommand = false;
+                dev.isLocked = !dev.isLocked;
+                renderLockCore();
+
+                if (dev.isLocked) {
+                    addLog('lock', '远程控制中心已上锁', 'Z-Wave 远程');
+                    showToast(`${dev.name} 已成功上锁`, 'success');
+                } else {
+                    addLog('unlock', '远程控制中心已解锁', 'Z-Wave 远程');
+                    showToast(`${dev.name} 已成功解锁`, 'warning');
+                }
+            }, 800);
+        });
+
+        // 3. 点击门磁状态模拟开关门
+        els.doorSensorBtn.addEventListener('click', () => {
+            const dev = getCurrentDevice();
+            dev.doorClosed = !dev.doorClosed;
+            renderSensorStatus();
+            showToast(`模拟传感器：${dev.doorClosed ? '门已关闭' : '门已打开'}`, 'info');
+        });
+
+        // 4. 快捷安全设置开关
+        els.toggleAutoLock?.addEventListener('click', () => {
+            const dev = getCurrentDevice();
+            dev.autoLock = !dev.autoLock;
+            renderSecuritySettings();
+            showToast(`自动上锁已${dev.autoLock ? '开启' : '关闭'}`, 'info');
+        });
+
+        document.getElementById('autoLockDelayGroup')?.addEventListener('click', (e) => {
+            const btn = e.target.closest('.delay-btn');
+            if (!btn) return;
+            const dev = getCurrentDevice();
+            dev.autoLockDelay = Number(btn.dataset.delay);
+            renderSecuritySettings();
+            showToast(`自动上锁延迟已设为 ${btn.textContent}`, 'info');
+        });
+
+        els.toggleVacation?.addEventListener('click', () => {
+            const dev = getCurrentDevice();
+            dev.vacationMode = !dev.vacationMode;
+            renderSecuritySettings();
+            showToast(`假期模式已${dev.vacationMode ? '开启（外部键盘已禁用）' : '关闭'}`, dev.vacationMode ? 'warning' : 'info');
+        });
+
+        els.toggleSilent?.addEventListener('click', () => {
+            const dev = getCurrentDevice();
+            dev.silentMode = !dev.silentMode;
+            renderSecuritySettings();
+            showToast(`按键静音模式已${dev.silentMode ? '开启' : '关闭'}`, 'info');
+        });
+
+        els.testTamperBtn?.addEventListener('click', () => {
+            const dev = getCurrentDevice();
+            dev.tamperAlert = !dev.tamperAlert;
+            renderSecuritySettings();
+            if (dev.tamperAlert) {
+                addLog('alert', '检测到面板防撬/异常震动警报', '防撬传感器');
+                showToast('警告：触发防撬异常警报！', 'error');
+            } else {
+                showToast('防撬警报状态已重置', 'success');
+            }
+        });
+
+        // 5. 用户密码管理：启用/禁用 & 删除
+        window.toggleUserCode = function() {
+            console.warn('toggleUserCode is handled by Station event delegation');
+        };
+
+        window.deleteUserCode = function(slot) {
+            const dev = getCurrentDevice();
+            const idx = dev.userCodes.findIndex(c => c.slot === slot);
+            if (idx === -1) return;
+            const removed = dev.userCodes.splice(idx, 1)[0];
+            renderUserCodes();
+            showToast(`已从节点删除 Slot ${slot} (${removed.name})`, 'info');
+        };
+
+        // 6. 添加密码模态框控制
+        function openModal() {
+            if (!els.addCodeModal || !els.addCodeForm) return;
+            const dev = getCurrentDevice();
+            els.addCodeForm.reset();
+            const method = dev.userMethod || 'unsupported';
+            const credential = method === 'credential';
+            els.credentialFields.hidden = !credential;
+            els.userCodeFields.hidden = credential || method === 'unsupported';
+            els.codePin.required = credential;
+            els.legacyCodePin.required = method === 'user_code';
+            els.userMethodNotice.textContent = credential ? '当前设备支持 User Credential CC，将使用完整用户凭据方式添加。' : method === 'user_code' ? '当前设备仅支持 User Code CC，只能使用用户码方式添加。' : '当前设备不支持用户管理。';
+            els.addCodeModal.hidden = false;
+            els.codeName.focus();
+        }
+        function closeModal() {
+            if (!els.addCodeModal) return;
+            els.addCodeModal.hidden = true;
+        }
+
+        document.getElementById('addUserBtn')?.addEventListener('click', openModal);
+        els.openAddCodeModalBtn?.addEventListener('click', openModal);
+        els.closeModalBtn?.addEventListener('click', closeModal);
+        els.cancelModalBtn?.addEventListener('click', closeModal);
+        els.addCodeModal?.addEventListener('click', (e) => {
+            if (e.target === els.addCodeModal) closeModal();
+        });
+
+        // 随机生成 6 位数字密码
+        els.generatePinBtn?.addEventListener('click', () => {
+            const pin = Math.floor(100000 + Math.random() * 900000).toString();
+            els.codePin.value = pin;
+        });
+
+        // 提交添加用户到真实 Z-Wave 节点
+        els.addCodeForm?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const dev = getCurrentDevice();
+            const method = dev.userMethod;
+            const name = els.codeName.value.trim();
+            const userId = Number(els.codeSlot.value);
+            const pin = method === 'credential' ? els.codePin.value.trim() : els.legacyCodePin.value.trim();
+            if (!method || method === 'unsupported') return showToast('当前设备不支持用户管理', 'error');
+            const submit = els.addCodeForm.querySelector('button[type="submit"]');
+            submit.disabled = true;
+            submit.textContent = '正在写入...';
+            try {
+                const response = await fetch(`/api/station/zwave/node/${Number(window.stationZwaveNode || new URLSearchParams(location.search).get('node') || 6)}/users`, {
+                    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ name, user_id: userId, pin })
+                });
+                const result = await response.json();
+                if (!response.ok) throw new Error(result.error || '添加用户失败');
+                dev.userCodes.push({ slot: result.user_id, name: result.name, pin: '', type: '永久', enabled: true });
+                closeModal();
+                renderUserCodes();
+                showToast(`已添加用户 ${name}`, 'success');
+            } catch (error) {
+                showToast(error.message || '添加用户失败', 'error');
+            } finally {
+                submit.disabled = false;
+                submit.textContent = '添加';
+            }
+        });
+
+        // 7. 日志筛选切换
+        document.getElementById('logFilterGroup').addEventListener('click', (e) => {
+            const btn = e.target.closest('.log-filter-btn');
+            if (!btn) return;
+            currentLogFilter = btn.dataset.filter;
+            renderActivityLogs();
+        });
+
+        // 8. 底部节点诊断折叠与操作按钮
+        els.toggleDiagBtn?.addEventListener('click', () => {
+            const isHidden = els.diagContent.classList.toggle('hidden');
+            els.diagChevron.classList.toggle('rotate-180', !isHidden);
+        });
+
+        els.refreshNodeBtn?.addEventListener('click', () => {
+            const span = els.refreshNodeBtn.querySelector('span');
+            const svg = els.refreshNodeBtn.querySelector('svg');
+            els.refreshNodeBtn.disabled = true;
+            svg.classList.add('animate-spin');
+            span.textContent = '正在轮询节点...';
+
+            setTimeout(() => {
+                els.refreshNodeBtn.disabled = false;
+                svg.classList.remove('animate-spin');
+                span.textContent = '刷新节点状态';
+                showToast(`${getCurrentDevice().name} 状态已刷新，通信正常`, 'success');
+            }, 900);
+        });
+
+        els.healNodeBtn?.addEventListener('click', () => {
+            const span = els.healNodeBtn.querySelector('span');
+            els.healNodeBtn.disabled = true;
+            span.textContent = '正在重建路由表...';
+
+            setTimeout(() => {
+                els.healNodeBtn.disabled = false;
+                span.textContent = '修复网络路由 (Heal Node)';
+                showToast(`节点 ${getCurrentDevice().diagnostics.nodeId} 路由修复完成`, 'success');
+            }, 1400);
+        });
+
+        const liveNode = window.stationZwaveNode || new URLSearchParams(location.search).get('node');
+        if (liveNode) {
+            async function loadLiveDevice() {
+                const response = await fetch(`/api/station/zwave/node/${liveNode}`);
+                if (!response.ok) throw new Error('无法读取门锁状态');
+                const detail = await response.json();
+                const dev = devicesData.lock_14;
+                dev.name = detail.name || dev.name;
+                dev.location = `${detail.area || '未分区'} · Node ${String(detail.node_id).padStart(3, '0')}`;
+                                dev.doorClosed = detail.door_status !== 'open';
+                if (Number.isInteger(detail.battery)) dev.battery = detail.battery;
+                const seen = detail.statistics && detail.statistics.last_seen;
+                if (seen) {
+                    const when = new Date(seen);
+                    if (!Number.isNaN(when.getTime())) dev.lastActiveTime = when.toLocaleString('zh-CN', { hour12: false, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+                }
+                const version = (detail.features || []).find((feature) => feature.id === 'version');
+                const firmware = version && (version.readings || []).find((reading) => reading.label === 'Application version');
+                dev.diagnostics = {
+                    nodeId: `#${detail.node_id}`,
+                    model: detail.device_class || 'Door Lock',
+                    firmware: firmware ? String(firmware.value ?? firmware.state ?? '—') : '—',
+                    security: detail.secure ? 'S2 Access Control' : '未上报',
+                    rssi: detail.statistics && detail.statistics.rssi != null ? `${detail.statistics.rssi} dBm` : '—',
+                    hops: '本机 Z-Wave 控制器'
+                };
+                dev.userMethod = detail.user_method || 'unsupported';
+                dev.fingerprints = Array.isArray(detail.fingerprints) ? detail.fingerprints : [];
+                if (Array.isArray(detail.users)) {
+                    dev.userCodes = detail.users.map((user) => ({ slot: user.user_id, name: user.name || `用户 ${user.user_id}`, pin: '', type: user.expires_minutes ? '限时' : '永久', enabled: user.active !== false }));
+                }
+                if (Array.isArray(detail.log)) {
+                    dev.logs = detail.log.slice().reverse().map((entry, index) => {
+                        const item = describeLog(entry);
+                        const rawMethod = String(entry.message || '').includes('Keypad') ? 'Keypad' : String(entry.message || '').includes('Manual') ? 'Manual' : String(entry.message || '').includes('Credential') ? 'Credential' : '';
+                        return { id: index + 1, type: item.type, title: item.title, time: entry.time || '', userName: entry.user_name || '', operation_method: entry.operation_method || rawMethod, userId: entry.user_id };
+                    });
+                }
+                currentDeviceId = 'lock_14';
+                const selector = document.getElementById('deviceSelector');
+                if (selector) selector.innerHTML = `<option value="lock_14">${dev.name}</option>`;
+                const online = document.getElementById('navOnlineStatus');
+                if (online) online.textContent = detail.online ? '在线' : '离线';
+                const latest = Array.isArray(detail.log) && detail.log.length ? detail.log[detail.log.length - 1] : null;
+                if (latest) {
+                    if (latest.message) dev.lastActiveDesc = logLabel(describeLog(latest).title);
+                    const when = new Date(latest.time || '');
+                    if (!Number.isNaN(when.getTime())) {
+                        dev.lastActiveTime = when.toLocaleString('zh-CN', { hour12: false, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+                    }
+                }
+                if (detail.lock_state === 'locked' || detail.lock_state === 'unlocked') {
+                    dev.isLocked = detail.lock_state === 'locked';
+                }
+                renderAll();
+                return detail;
+            }
+
+            window.stationLockCommand = async () => {
+                if (isSendingCommand) return;
+                const action = getCurrentDevice().isLocked ? 'unlock' : 'lock';
+                const expected = action === 'lock' ? 'locked' : 'unlocked';
+                pendingLockAction = action;
+                isSendingCommand = true;
+                renderAll();
+                try {
+                    const response = await fetch(`/api/station/zwave/node/${liveNode}/lock`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ action })
+                    });
+                    if (!response.ok) throw new Error('门锁命令失败');
+                    const deadline = Date.now() + 10000;
+                    let detail = null;
+                    do {
+                        detail = await loadLiveDevice();
+                        if (detail && detail.lock_state === expected) break;
+                        await new Promise((resolve) => setTimeout(resolve, 800));
+                    } while (Date.now() < deadline);
+                    const matched = detail && detail.lock_state === expected;
+                    showToast(matched ? (expected === 'locked' ? '门锁已上锁' : '门锁已开锁') : '指令已发送，等待门锁回报', matched ? 'success' : 'info');
+                } catch (error) {
+                    showToast(error.message || '门锁命令失败', 'error');
+                } finally {
+                    isSendingCommand = false;
+                    pendingLockAction = null;
+                    renderAll();
+                }
+            };
+
+            loadLiveDevice().catch((error) => showToast(error.message || '无法连接 Station', 'error'));
+            let refreshInFlight = false;
+            window.clearInterval(window.stationLockRefreshTimer);
+            window.stationLockRefreshTimer = window.setInterval(() => {
+                if (isSendingCommand || refreshInFlight) return;
+                if (!document.getElementById('devicePage')?.classList.contains('active')) return;
+                refreshInFlight = true;
+                loadLiveDevice().catch(() => {}).finally(() => { refreshInFlight = false; });
+            }, 2000);
+        }
+
+        function fitStationShell() {
+            const page = document.getElementById('devicePage');
+            if (!page) return;
+            const gap = 16;
+            const viewport = window.visualViewport;
+            const viewportHeight = viewport ? viewport.height : window.innerHeight;
+            const viewportOffset = viewport ? viewport.offsetTop : 0;
+            const top = Math.max(0, page.getBoundingClientRect().top - viewportOffset);
+            page.style.height = Math.max(0, viewportHeight - top - gap) + 'px';
+        }
+        fitStationShell();
+        window.addEventListener('resize', fitStationShell);
+        window.visualViewport?.addEventListener('resize', fitStationShell);
+        window.visualViewport?.addEventListener('scroll', fitStationShell);
+        renderAll();
+        requestAnimationFrame(fitStationShell);
+      }
+    </script>
+</body>
+</html>

@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="en" data-theme="living">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Xthings Station · Cloud control center</title>
+    <link rel="stylesheet" href="./styles.css?v=20261208-station-pro-logo-2" />
+    <link rel="stylesheet" href="./station-live.css?v=20261213-log-rf" />
+    <script>
+      tailwind = { config: { corePlugins: { preflight: false }, important: "#devicePage", theme: { extend: { fontFamily: { sans: ["Inter", "PingFang SC", "Microsoft YaHei", "sans-serif"] }, boxShadow: { soft: "0 4px 20px -2px rgba(15, 23, 42, 0.05)", "glow-emerald": "0 0 25px rgba(16, 185, 129, 0.35)", "glow-amber": "0 0 25px rgba(245, 158, 11, 0.35)" } } } } };
+    </script>
+    <script src="https://cdn.tailwindcss.com"></script>
+  </head>
+  <body>
+    <div class="app-shell" id="appShell">
+      <aside class="sidebar" id="sidebar">
+        <button class="sidebar-close" id="closeTabletNav" type="button" aria-label="Close navigation">×</button>
+        <div class="brand-lockup">
+          <div class="brand-mark">×</div>
+          <div><strong>Xthings</strong><span>Cloud</span></div>
+        </div>
+
+        <div class="station-picker">
+          <span class="eyebrow">ACTIVE STATION</span>
+          <button class="station-picker-button" id="stationPicker">
+            <span class="station-avatar" role="img" aria-label="Xthings logo"></span>
+            <span><strong>Station Pro</strong><small>Station · HLS-001</small></span>
+            <span class="chevron">⌄</span>
+          </button>
+          <div class="station-connection"><i></i> Connected through reverse proxy</div>
+        </div>
+
+        <nav class="side-nav" aria-label="Station navigation">
+          <p class="nav-label">WORKSPACE</p>
+          <button class="nav-item active" data-view="overview"><span class="nav-icon">⌂</span><span>Home</span></button>
+          <button class="nav-item" data-view="activity"><span class="nav-icon">◴</span><span>Activity</span><b class="alert-count">7</b></button>
+          <button class="nav-item" data-view="devices"><span class="nav-icon">◈</span><span>Devices</span><b>24</b></button>
+          <button class="nav-item" data-view="automations"><span class="nav-icon">⌘</span><span>Automations</span><b>5</b></button>
+          <p class="nav-label nav-label-spaced">MEDIA</p>
+          <button class="nav-item" data-view="live"><span class="nav-icon">◉</span><span>Live view</span><b class="live-badge">LIVE</b></button>
+          <button class="nav-item" data-view="playback"><span class="nav-icon">◷</span><span>Playback</span></button>
+          <p class="nav-label nav-label-spaced">ADMINISTRATION</p>
+          <button class="nav-item" data-view="settings"><span class="nav-icon">⚙</span><span>System settings</span></button>
+          <button class="nav-item" data-view="account"><span class="nav-icon">♙</span><span>Account & access</span></button>
+        </nav>
+
+        <div class="sidebar-footer">
+          <div class="cloud-bridge-card">
+            <div class="bridge-icon">↔</div>
+            <div><strong>Local Station API</strong><span>LAN POC · cloud relay pending</span></div>
+            <span class="status-dot"></span>
+          </div>
+          <button class="support-link" id="openHelp">?  Station guide</button>
+        </div>
+      </aside>
+
+      <div class="main-shell">
+        <header class="topbar">
+          <div class="topbar-leading">
+            <button class="tablet-nav-toggle station-menu-button" id="openTabletNav" type="button" aria-label="Open Station menu" aria-expanded="false">
+              <span class="mini-brand-mark" aria-hidden="true"></span>
+              <span class="station-menu-copy"><strong>Station Pro</strong><small>Station</small></span>
+              <span class="menu-glyph" aria-hidden="true">☰</span>
+            </button>
+            <div class="breadcrumbs"><span>Xthings Cloud</span><i>/</i><strong id="breadcrumbLabel">Home</strong></div>
+          </div>
+          <nav class="primary-nav" aria-label="Primary navigation">
+            <button class="nav-item active" data-view="overview"><span class="nav-icon">⌂</span><span>Home</span></button>
+            <button class="nav-item" data-view="activity"><span class="nav-icon">◴</span><span>Activity</span><b class="alert-count">7</b></button>
+            <button class="nav-item" data-view="devices"><span class="nav-icon">◈</span><span>Devices</span><b>24</b></button>
+            <button class="nav-item" data-view="automations"><span class="nav-icon">⌘</span><span>Automations</span><b>5</b></button>
+            <button class="nav-item" data-view="live"><span class="nav-icon">◉</span><span>Cameras</span></button>
+          </nav>
+          <div class="topbar-actions">
+            <button class="theme-trigger" id="themeButton" type="button" aria-haspopup="dialog">
+              <span class="theme-orb" aria-hidden="true"><i></i></span>
+              <span class="theme-trigger-copy"><small>Theme</small><strong id="activeThemeName">Living</strong></span>
+            </button>
+            <button class="topbar-status" id="syncButton"><i></i><span>Synced just now</span></button>
+            <button class="topbar-icon" aria-label="Notifications" id="notificationButton">♢<b>3</b></button>
+            <button class="user-menu" id="userMenu"><span class="user-avatar">PW</span><span><strong>Pingo Wu</strong><small>Owner</small></span><span class="chevron">⌄</span></button>
+          </div>
+        </header>
+
+        <main class="content" id="content">
+          <section class="view active" id="view-overview">
+            <div class="page-heading heading-with-action home-page-heading">
+              <div class="home-heading-copy"><h1>Home</h1></div>
+              <div class="heading-actions"><button class="button button-secondary" id="refreshOverview">↻ Refresh</button></div>
+            </div>
+
+            <div class="home-context-grid">
+              <section class="risk-overview panel" aria-labelledby="riskOverviewTitle" aria-live="polite">
+                <div class="risk-overview-heading">
+                  <div class="risk-title-line"><span class="risk-pulse"></span><h2 id="riskOverviewTitle">Needs attention</h2><span class="risk-count" id="riskEventCount">7 open events</span><span class="risk-scroll-hint" aria-hidden="true">Drag <span>→</span></span></div>
+                  <button class="text-button" data-view-target="activity">Open Activity →</button>
+                </div>
+                <div class="risk-event-viewport">
+                  <div class="risk-event-rail" id="riskEventRail" role="group" tabindex="0" aria-label="Open risk events, newest first. Scroll horizontally to view more."></div>
+                </div>
+              </section>
+            </div>
+
+            <div class="section-row home-scenes-heading"><div><h2 class="section-title">House scenes</h2></div><button class="text-button" id="editQuickActions">Customize ↗</button></div>
+            <div class="quick-grid home-scene-grid">
+              <button class="quick-card scene-morning" data-action="Ease into the evening"><span class="quick-icon yellow">☼</span><span><strong>Ease into evening</strong><small>Living room · soft lights</small></span><span class="quick-arrow">→</span></button>
+              <button class="quick-card scene-movie" data-action="Start movie time"><span class="quick-icon purple">▣</span><span><strong>Movie time</strong><small>Dim lights · close blinds</small></span><span class="quick-arrow">→</span></button>
+              <button class="quick-card scene-goodnight" data-action="Start goodnight scene"><span class="quick-icon blue">☾</span><span><strong>Goodnight</strong><small>Lock doors · lights out</small></span><span class="quick-arrow">→</span></button>
+              <button class="quick-card scene-away" data-action="Leave home securely"><span class="quick-icon red">⌁</span><span><strong>Leave home</strong><small>Secure every space</small></span><span class="quick-arrow">→</span></button>
+            </div>
+
+            <div class="section-row overview-dashboard-heading">
+              <div><h2 class="section-title">Rooms & devices <span class="count-badge" id="dashboardCount">5 controls</span></h2></div>
+              <div class="dashboard-heading-actions">
+                <div class="dashboard-area-tabs" aria-label="Filter home controls">
+                  <button class="selected" data-dashboard-area="all">All spaces</button>
+                  <button data-dashboard-area="Living Room">Living Room</button>
+                  <button data-dashboard-area="Main Entrance">Entrance</button>
+                  <button data-dashboard-area="Bedroom Wing">Bedroom</button>
+                  <button data-dashboard-area="Cameras">Cameras</button>
+                </div>
+                <button class="button button-secondary" id="editDashboard" type="button">Edit dashboard</button>
+              </div>
+            </div>
+            <section class="overview-control-board" id="overviewControlBoard" aria-label="Home controls">
+              <div class="overview-dashboard-toolbar">
+                <div class="dashboard-save-state"><span class="status-dot"></span><strong>Dashboard synced</strong><small>Changes are saved on Station</small></div>
+                <span class="touch-hint">Tap and slide to control</span>
+              </div>
+              <div class="overview-control-grid" id="overviewControlGrid">
+                <article class="overview-device-tile lighting-tile" data-dashboard-device="living-room-ceiling" data-dashboard-area="Living Room">
+                  <button class="tile-remove" type="button" data-remove-dashboard="living-room-ceiling" aria-label="Remove Living room ceiling">×</button>
+                  <div class="overview-tile-head"><span class="device-thumb light-thumb">☼</span><span class="overview-tile-identity"><strong>Living room ceiling</strong><small>Living Room · Matter</small></span><button class="overview-device-toggle on" data-overview-toggle="Living room ceiling" aria-pressed="true" aria-label="Turn off Living room ceiling"><i></i></button></div>
+                  <div class="overview-tile-reading"><strong class="overview-light-state">68%</strong><span>Evening · 3,200 K</span></div>
+                  <label class="overview-slider"><span>Brightness</span><input type="range" min="0" max="100" value="68" data-overview-range="brightness" /></label>
+                  <button class="overview-open-control" data-overview-control="living-room-ceiling" type="button">Open controls <span>↗</span></button>
+                </article>
+
+                <article class="overview-device-tile climate-tile" data-dashboard-device="heat-pump" data-dashboard-area="Bedroom Wing">
+                  <button class="tile-remove" type="button" data-remove-dashboard="heat-pump" aria-label="Remove Heat pump">×</button>
+                  <div class="overview-tile-head"><span class="device-thumb climate-thumb">≈</span><span class="overview-tile-identity"><strong>Heat pump</strong><small>Bedroom Wing · Matter</small></span><span class="tile-state-pill cooling">Cooling</span></div>
+                  <div class="overview-temp-row"><button type="button" data-temperature-step="-0.5" aria-label="Lower target temperature">−</button><div><strong data-overview-temperature>23.5°</strong><span>Target · current 24.6°</span></div><button type="button" data-temperature-step="0.5" aria-label="Raise target temperature">＋</button></div>
+                  <div class="overview-segment" aria-label="Climate mode"><button class="selected" data-climate-mode type="button">Cool</button><button data-climate-mode type="button">Auto</button><button data-climate-mode type="button">Heat</button></div>
+                  <button class="overview-open-control" data-overview-control="heat-pump" type="button">Open controls <span>↗</span></button>
+                </article>
+
+                <article class="overview-device-tile lock-tile" data-dashboard-device="front-door-lock" data-dashboard-area="Main Entrance">
+                  <button class="tile-remove" type="button" data-remove-dashboard="front-door-lock" aria-label="Remove Front door lock">×</button>
+                  <div class="overview-tile-head"><span class="device-thumb lock-thumb">⌂</span><span class="overview-tile-identity"><strong>Front door lock</strong><small>Main Entrance · Matter</small></span><span class="tile-state-pill secure">Secure</span></div>
+                  <div class="overview-lock-body"><span class="overview-lock-symbol" data-lock-symbol>⌂</span><div><strong data-lock-state>Locked</strong><span>Last changed 10:32</span></div><button class="button button-secondary" data-lock-action type="button">Unlock</button></div>
+                  <button class="overview-open-control" data-overview-control="front-door-lock" type="button">Open controls <span>↗</span></button>
+                </article>
+
+                <article class="overview-device-tile valve-tile" data-dashboard-device="garden-irrigation-valve" data-dashboard-area="Back Garden">
+                  <button class="tile-remove" type="button" data-remove-dashboard="garden-irrigation-valve" aria-label="Remove Garden irrigation valve">×</button>
+                  <div class="overview-tile-head"><span class="device-thumb water-thumb">≋</span><span class="overview-tile-identity"><strong>Garden irrigation</strong><small>Back Garden · Z-Wave JS</small></span><span class="tile-state-pill">Closed</span></div>
+                  <div class="overview-valve-visual"><span class="valve-ring"><i></i></span><div><strong>Closed</strong><span>Next run tomorrow · 06:30</span></div></div>
+                  <button class="overview-wide-action" data-valve-toggle type="button">Open valve for 12 min</button>
+                  <button class="overview-open-control" data-overview-control="garden-irrigation-valve" type="button">Open controls <span>↗</span></button>
+                </article>
+
+                <article class="overview-device-tile camera-tile" data-dashboard-device="back-garden-camera" data-dashboard-area="Back Garden">
+                  <button class="tile-remove" type="button" data-remove-dashboard="back-garden-camera" aria-label="Remove Back garden camera">×</button>
+                  <div class="overview-camera-preview garden-camera"><span>BACK GARDEN</span><b>◉</b></div>
+                  <div class="overview-tile-head camera-head"><span class="overview-tile-identity"><strong>Back garden camera</strong><small>Live · 1080p</small></span><span class="tile-state-pill live">Live</span></div>
+                  <button class="overview-wide-action" data-view-target="live" type="button">Open live view</button>
+                </article>
+
+                <article class="overview-device-tile sensor-tile" data-dashboard-device="laundry-leak-sensor" data-dashboard-area="Laundry" hidden>
+                  <button class="tile-remove" type="button" data-remove-dashboard="laundry-leak-sensor" aria-label="Remove Laundry leak sensor">×</button>
+                  <div class="overview-tile-head"><span class="device-thumb sensor-thumb">⌁</span><span class="overview-tile-identity"><strong>Laundry leak sensor</strong><small>Laundry · Z-Wave JS</small></span><span class="tile-state-pill secure">Dry</span></div>
+                  <div class="overview-sensor-reading"><strong>No leak detected</strong><span>Battery 76% · reported 2 min ago</span></div>
+                  <button class="overview-wide-action" data-overview-control="laundry-leak-sensor" type="button">View device</button>
+                </article>
+
+                <button class="dashboard-add-tile" id="addOverviewDevice" type="button"><span>＋</span><strong>Add control</strong><small>Choose another Station device</small></button>
+              </div>
+            </section>
+
+            <div class="two-column overview-grid">
+              <section class="panel"><div class="panel-heading"><div><h2>Favorites</h2></div><button class="text-button" data-view-target="devices">View all 24 →</button></div><div class="spotlight-list">
+                <article class="spotlight-row"><div class="device-thumb light-thumb">☼</div><div class="device-main"><strong>Living room ceiling</strong><span>Lighting · Matter</span></div><div class="device-state"><b>On</b><small>68%</small></div><button class="mini-toggle on" data-device="Living room ceiling" aria-label="Toggle Living room ceiling"><i></i></button></article>
+                <article class="spotlight-row"><div class="device-thumb lock-thumb">⌂</div><div class="device-main"><strong>Front door lock</strong><span>Access control · Matter</span></div><div class="device-state"><b>Locked</b><small>Battery 92%</small></div><button class="mini-button" data-action="Unlock front door">Unlock</button></article>
+                <article class="spotlight-row"><div class="device-thumb climate-thumb">≈</div><div class="device-main"><strong>Heat pump</strong><span>Climate · Matter</span></div><div class="device-state"><b>23.5°C</b><small>Cooling · Auto fan</small></div><button class="mini-button" data-action="Open heat pump">Open</button></article>
+              </div></section>
+              <section class="panel activity-panel"><div class="panel-heading"><div><h2>Moments at home</h2></div><button class="text-button" data-view-target="playback">View events →</button></div><div class="activity-list">
+                <div class="activity-row"><span class="activity-marker blue"></span><div><strong>Front door locked by automation</strong><small>Night security · Main entrance</small></div><time>2 min ago</time></div>
+                <div class="activity-row"><span class="activity-marker green"></span><div><strong>Washer cycle finished</strong><small>Eco cotton · Laundry room</small></div><time>18 min ago</time></div>
+                <div class="activity-row"><span class="activity-marker orange"></span><div><strong>Motion detected</strong><small>Back garden · Camera + sensor</small></div><time>42 min ago</time></div>
+                <div class="activity-row"><span class="activity-marker purple"></span><div><strong>Station backup completed</strong><small>Cloud archive · 2.1 GB</small></div><time>Today, 03:14</time></div>
+              </div></section>
+            </div>
+          </section>
+
+          <section class="view" id="view-activity">
+            <div class="page-heading heading-with-action"><div><p class="eyebrow">STATION EVENT STREAM</p><h1>Activity</h1></div><div class="heading-actions"><button class="button button-secondary" id="markAllReviewed">✓ Mark reviewed</button><button class="button button-primary" data-action="Export activity">⇩ Export</button></div></div>
+            <div class="activity-toolbar panel"><div class="activity-filter-group"><span class="filter-label">Show</span><button class="activity-filter active" data-activity-filter="all">All <b>24</b></button><button class="activity-filter" data-activity-filter="needs-attention">Needs attention <b>7</b></button><button class="activity-filter" data-activity-filter="Devices">Devices</button><button class="activity-filter" data-activity-filter="Automation">Automations</button><button class="activity-filter" data-activity-filter="Security">Security</button><button class="activity-filter" data-activity-filter="Sensors">Sensors</button></div><div class="activity-toolbar-right"><label class="activity-search">⌕ <input id="activitySearch" placeholder="Search activity" /></label><button class="date-button">Today · Nov 24⌄</button></div></div>
+            <div class="activity-layout"><div class="activity-stream" id="activityStream">
+              <div class="stream-day"><span>Today</span><b>November 24, 2026</b></div>
+              <article class="stream-event risk-event" data-event-type="VLM" data-event-risk="true" data-event-search="vlm back gate person camera risk"><span class="stream-time">12:42<small>2 min ago</small></span><span class="stream-line"><i class="stream-dot critical"></i></span><div class="stream-event-body"><div class="stream-event-heading"><span class="event-type-badge vlm">VLM risk</span><span class="event-source">Back garden camera</span><button class="event-more">⋮</button></div><h3>Person detected near the back gate</h3><p>VLM classified the scene as <strong>possible perimeter intrusion</strong> with 92% confidence. No matching household member was recognized.</p><div class="event-actions"><button class="mini-button" data-action="Open back garden live view">Open live view</button><button class="text-button" data-action="Acknowledge VLM risk">Acknowledge</button></div></div></article>
+              <article class="stream-event risk-event" data-event-type="Automation" data-event-risk="true" data-event-search="automation garden watering failed valve"><span class="stream-time">12:37<small>7 min ago</small></span><span class="stream-line"><i class="stream-dot warning"></i></span><div class="stream-event-body"><div class="stream-event-heading"><span class="event-type-badge automation">Automation failed</span><span class="event-source">Garden watering</span><button class="event-more">⋮</button></div><h3>Action could not be completed</h3><p>Station sent <strong>Open valve</strong> twice, but the Z-Wave relay did not confirm a state change.</p><div class="event-actions"><button class="mini-button" data-action="Retry garden watering">Retry action</button><button class="text-button" data-action="Open garden watering">View automation</button></div></div></article>
+              <article class="stream-event risk-event" data-event-type="Security" data-event-risk="true" data-event-search="security front door lock failed pin attempts"><span class="stream-time">12:31<small>13 min ago</small></span><span class="stream-line"><i class="stream-dot warning"></i></span><div class="stream-event-body"><div class="stream-event-heading"><span class="event-type-badge security">Security</span><span class="event-source">Front door lock</span><button class="event-more">⋮</button></div><h3>Three failed unlock attempts were blocked</h3><p>Access code <strong>•••• 42</strong> was rejected three times within five minutes. The lock remains secure.</p><div class="event-actions"><button class="mini-button" data-action="Review lock access">Review access</button><button class="text-button" data-action="Acknowledge lock event">Acknowledge</button></div></div></article>
+              <article class="stream-event risk-event" data-event-type="Sensors" data-event-risk="true" data-event-search="sensor co2 abnormal humidity temperature bedroom wing"><span class="stream-time">12:20<small>24 min ago</small></span><span class="stream-line"><i class="stream-dot info"></i></span><div class="stream-event-body"><div class="stream-event-heading"><span class="event-type-badge sensors">Sensor anomaly</span><span class="event-source">Bedroom wing · Climate Station</span><button class="event-more">⋮</button></div><h3>CO₂ level is above the comfort threshold</h3><p>Reported value is <strong>1,480 ppm</strong>, above the configured 1,000 ppm warning threshold. Temperature 24.6°C · Humidity 48%.</p><div class="event-actions"><button class="mini-button" data-action="Open heat pump">Open device</button><button class="text-button" data-action="Acknowledge sensor anomaly">Acknowledge</button></div></div></article>
+              <article class="stream-event risk-event" data-event-type="Devices" data-event-risk="true" data-event-search="device low battery laundry leak sensor 14"><span class="stream-time">11:58<small>46 min ago</small></span><span class="stream-line"><i class="stream-dot low"></i></span><div class="stream-event-body"><div class="stream-event-heading"><span class="event-type-badge devices">Device health</span><span class="event-source">Laundry leak sensor</span><button class="event-more">⋮</button></div><h3>Battery is low</h3><p>Battery level is <strong>14%</strong>. Replace soon to keep leak monitoring available.</p><div class="event-actions"><button class="mini-button" data-action="Open laundry leak sensor">Open device</button><button class="text-button" data-action="Snooze low battery">Snooze</button></div></div></article>
+              <div class="stream-day later"><span>Earlier today</span><b>November 24, 2026</b></div>
+              <article class="stream-event" data-event-type="Devices" data-event-search="device front door locked automation"><span class="stream-time">10:32<small>2 hr ago</small></span><span class="stream-line"><i class="stream-dot success"></i></span><div class="stream-event-body"><div class="stream-event-heading"><span class="event-type-badge devices">State change</span><span class="event-source">Front door lock</span><button class="event-more">⋮</button></div><h3>Locked by Night security</h3><p>Automation completed successfully. Door contact is closed.</p></div></article>
+              <article class="stream-event" data-event-type="Automation" data-event-search="automation washer finished notification"><span class="stream-time">10:14<small>2 hr ago</small></span><span class="stream-line"><i class="stream-dot success"></i></span><div class="stream-event-body"><div class="stream-event-heading"><span class="event-type-badge automation">Automation completed</span><span class="event-source">Laundry notification</span><button class="event-more">⋮</button></div><h3>Washer cycle finished</h3><p>Eco cotton cycle completed and notification delivered to the owner.</p></div></article>
+              <article class="stream-event" data-event-type="Devices" data-event-search="station backup completed system cloud archive"><span class="stream-time">03:14<small>Today</small></span><span class="stream-line"><i class="stream-dot success"></i></span><div class="stream-event-body"><div class="stream-event-heading"><span class="event-type-badge system">System</span><span class="event-source">Home Lab Station</span><button class="event-more">⋮</button></div><h3>Cloud backup completed</h3><p>2.1 GB of Station configuration and event metadata archived successfully.</p></div></article>
+              <p class="activity-empty" hidden>No activity matches these filters.</p>
+            </div><aside class="activity-sidebar"><section class="panel attention-summary"><div class="panel-heading"><div><h2>Needs attention</h2></div><span class="attention-number">7</span></div><div class="attention-bars"><div><span><b>Critical</b><em>1</em></span><i><b style="width:14%"></b></i></div><div><span><b>Warning</b><em>5</em></span><i><b style="width:71%"></b></i></div><div><span><b>Info</b><em>1</em></span><i><b style="width:14%"></b></i></div></div><button class="button button-secondary button-block" id="reviewAllRisk">Review all</button></section><section class="panel event-sources"><div class="panel-heading"><div><h2>Event sources</h2></div></div><div class="source-row"><span class="source-icon camera">◉</span><div><strong>VLM observations</strong><small>4 cameras · 1 open risk</small></div><span class="source-status">Active</span></div><div class="source-row"><span class="source-icon devices">◈</span><div><strong>Device state changes</strong><small>24 devices · 2 standby</small></div><span class="source-status">Active</span></div><div class="source-row"><span class="source-icon automation">⌘</span><div><strong>Automations</strong><small>5 rules · 1 failed</small></div><span class="source-status">Active</span></div><div class="source-row"><span class="source-icon system">×</span><div><strong>Station system</strong><small>Heartbeat · storage · bridge</small></div><span class="source-status">Healthy</span></div></section></aside></div>
+          </section>
+
+          <section class="view" id="view-devices">
+            <div class="page-heading heading-with-action"><div><p class="eyebrow">LOCAL INVENTORY</p><h1>Devices</h1></div><div class="heading-actions"><button class="button button-secondary" id="discoverDevices">＋ Discover devices</button><button class="button button-primary" data-action="Add device">＋ Add device</button></div></div>
+            <div class="area-filter-row"><span class="filter-label">Areas</span><button class="area-pill active" data-area-filter="all">All areas <b>24</b></button><button class="area-pill" data-area-filter="Living Room">Living Room <b>4</b></button><button class="area-pill" data-area-filter="Main Entrance">Main Entrance <b>3</b></button><button class="area-pill" data-area-filter="Bedroom Wing">Bedroom Wing <b>4</b></button><button class="area-pill" data-area-filter="Back Garden">Back Garden <b>5</b></button><button class="area-pill" data-area-filter="Laundry">Laundry <b>3</b></button><button class="area-pill" data-area-filter="Unassigned">Unassigned <b>5</b></button><button class="button button-secondary area-manage-button" id="manageAreas">＋ Manage Areas</button></div>
+            <div class="filter-row device-view-row"><span class="filter-spacer"></span><div class="search-field search-field-collapsed" id="deviceSearchWrap"><button class="search-toggle" id="deviceSearchToggle" type="button" aria-label="Search devices">⌕</button><input id="deviceSearch" aria-label="Search devices" placeholder="Search devices, areas, or protocols" /></div><button class="view-toggle active">▦ Cards</button><button class="view-toggle">☷ List</button></div>
+            <div class="device-grid" id="deviceGrid">
+              <article class="device-card" data-device-id="living-room-ceiling" data-area="Living Room" data-protocol="Matter" data-search="living room ceiling lighting matter"><div class="device-card-top"><div class="device-thumb light-thumb">☼</div><span class="device-status online"><i></i> Online</span><button class="kebab">⋮</button></div><h3>Living room ceiling</h3><p>Living Room · Matter Ceiling Combo</p><div class="device-area"><span>Area</span><strong>Living Room</strong><button class="area-change" data-area-device="living-room-ceiling">Change</button></div><div class="device-tags"><span>Lighting</span><span>Matter</span></div><div class="device-card-footer"><div><strong>On</strong><small>Brightness 68%</small></div><div class="device-card-actions"><button class="mini-toggle on" data-device="Living room ceiling"><i></i></button><button class="control-panel-button" data-control-device="living-room-ceiling">Control panel</button></div></div></article>
+              <article class="device-card" data-device-id="front-door-lock" data-area="Main Entrance" data-protocol="Matter" data-search="front door lock access control matter"><div class="device-card-top"><div class="device-thumb lock-thumb">⌂</div><span class="device-status online"><i></i> Online</span><button class="kebab">⋮</button></div><h3>Front door lock</h3><p>Main Entrance · RainMaker Matter Lock</p><div class="device-area"><span>Area</span><strong>Main Entrance</strong><button class="area-change" data-area-device="front-door-lock">Change</button></div><div class="device-tags"><span>Access control</span><span>Matter</span></div><div class="device-card-footer"><div><strong>Locked</strong><small>Battery 92%</small></div><div class="device-card-actions"><button class="mini-button" data-action="Unlock front door">Unlock</button><button class="control-panel-button" data-control-device="front-door-lock">Control panel</button></div></div></article>
+              <article class="device-card" data-device-id="heat-pump" data-area="Bedroom Wing" data-protocol="Matter" data-search="heat pump climate matter"><div class="device-card-top"><div class="device-thumb climate-thumb">≈</div><span class="device-status online"><i></i> Online</span><button class="kebab">⋮</button></div><h3>Heat pump</h3><p>Bedroom Wing · Matter Climate Station</p><div class="device-area"><span>Area</span><strong>Bedroom Wing</strong><button class="area-change" data-area-device="heat-pump">Change</button></div><div class="device-tags"><span>Climate</span><span>Environment</span></div><div class="device-card-footer"><div><strong>23.5°C</strong><small>Cooling · 1.2 kW</small></div><div class="device-card-actions"><button class="mini-button" data-action="Open heat pump">Open</button><button class="control-panel-button" data-control-device="heat-pump">Control panel</button></div></div></article>
+              <article class="device-card" data-device-id="garden-irrigation-valve" data-area="Back Garden" data-protocol="Z-Wave" data-search="garden irrigation valve zwave"><div class="device-card-top"><div class="device-thumb water-thumb">≋</div><span class="device-status online"><i></i> Online</span><button class="kebab">⋮</button></div><h3>Garden irrigation valve</h3><p>Back Garden · ZEN17 relay</p><div class="device-area"><span>Area</span><strong>Back Garden</strong><button class="area-change" data-area-device="garden-irrigation-valve">Change</button></div><div class="device-tags"><span>Water</span><span>Z-Wave</span></div><div class="device-card-footer"><div><strong>Closed</strong><small>Next run tomorrow 06:30</small></div><div class="device-card-actions"><button class="mini-toggle" data-device="Garden irrigation valve"><i></i></button><button class="control-panel-button" data-control-device="garden-irrigation-valve">Control panel</button></div></div></article>
+              <article class="device-card" data-device-id="back-garden-camera" data-area="Back Garden" data-protocol="IP camera" data-search="back garden camera ip camera"><div class="device-card-top"><div class="camera-thumb garden-camera"><span>BACK GARDEN</span><b>◉</b></div><span class="device-status online"><i></i> Live</span><button class="kebab">⋮</button></div><h3>Back garden camera</h3><p>Back Garden · RTSP / ONVIF</p><div class="device-area"><span>Area</span><strong>Back Garden</strong><button class="area-change" data-area-device="back-garden-camera">Change</button></div><div class="device-tags"><span>Video</span><span>IP camera</span></div><div class="device-card-footer"><div><strong>Live view ready</strong><small>1080p · 12 fps</small></div><div class="device-card-actions"><button class="mini-button" data-view-target="live">View</button><button class="control-panel-button" data-control-device="back-garden-camera">Control panel</button></div></div></article>
+              <article class="device-card" data-device-id="laundry-leak-sensor" data-area="Laundry" data-protocol="Z-Wave" data-search="laundry leak sensor zwave"><div class="device-card-top"><div class="device-thumb sensor-thumb">⌁</div><span class="device-status standby"><i></i> Standby</span><button class="kebab">⋮</button></div><h3>Laundry leak sensor</h3><p>Laundry · Z-Wave 700</p><div class="device-area"><span>Area</span><strong>Laundry</strong><button class="area-change" data-area-device="laundry-leak-sensor">Change</button></div><div class="device-tags"><span>Sensor</span><span>Z-Wave</span></div><div class="device-card-footer"><div><strong>Dry</strong><small>Battery 76%</small></div><div class="device-card-actions"><button class="mini-button" data-action="Test laundry leak sensor">Test</button><button class="control-panel-button" data-control-device="laundry-leak-sensor">Control panel</button></div></div></article>
+            </div>
+          </section>
+
+          <div class="view" id="devicePage"></div>
+
+          <section class="view" id="view-automations">
+            <div class="page-heading heading-with-action"><div><p class="eyebrow">LOCAL LOGIC</p><h1>Automations</h1></div><div class="heading-actions"><button class="button button-secondary" data-action="Import automation">⇩ Import</button><button class="button button-primary" data-action="Create automation">＋ Create automation</button></div></div>
+            <div class="automation-banner"><div class="banner-icon">⌘</div><div><strong>Local-first execution</strong></div><span class="banner-status"><i></i> Healthy</span></div>
+            <div class="automation-layout"><div class="automation-list"><div class="section-row compact"><div><h2 class="section-title">Your automations <span class="count-badge">5</span></h2></div><div class="segmented"><button class="selected">All</button><button>Active</button><button>Paused</button></div></div>
+              <article class="automation-card"><div class="automation-card-top"><div class="automation-symbol purple">☾</div><div><h3>Night security</h3></div><label class="switch"><input type="checkbox" checked /><span></span></label></div><div class="rule-flow"><span class="flow-label">WHEN</span><span class="rule-token">22:30</span><span class="flow-arrow">→</span><span class="rule-token">Everyone home</span><span class="flow-label">THEN</span><span class="rule-token action">Lock 2 doors</span><span class="rule-token action">Arm perimeter</span></div><div class="automation-meta"><span>Last ran 2 min ago</span><span>Runs on Station</span><button class="text-button">Edit</button></div></article>
+              <article class="automation-card"><div class="automation-card-top"><div class="automation-symbol blue">☼</div><div><h3>Morning comfort</h3></div><label class="switch"><input type="checkbox" checked /><span></span></label></div><div class="rule-flow"><span class="flow-label">WHEN</span><span class="rule-token">07:00</span><span class="flow-arrow">→</span><span class="rule-token">Weekdays</span><span class="flow-label">THEN</span><span class="rule-token action">Heat pump 22°C</span><span class="rule-token action">Open shades</span></div><div class="automation-meta"><span>Last ran yesterday</span><span>Runs on Station</span><button class="text-button">Edit</button></div></article>
+              <article class="automation-card"><div class="automation-card-top"><div class="automation-symbol orange">◉</div><div><h3>Garden watering</h3></div><label class="switch"><input type="checkbox" /><span></span></label></div><div class="rule-flow"><span class="flow-label">WHEN</span><span class="rule-token">06:30</span><span class="flow-arrow">→</span><span class="rule-token">Tomorrow</span><span class="flow-label">THEN</span><span class="rule-token action">Open valve 12m</span></div><div class="automation-meta"><span>Paused by owner</span><span>Runs on Station</span><button class="text-button">Edit</button></div></article>
+            </div><aside class="automation-side panel"><div class="panel-heading"><div><h2>Run history</h2></div></div><div class="history-list"><div><span class="history-dot success"></span><div><strong>Night security</strong><small>Locked 2 doors · completed</small></div><time>12:41</time></div><div><span class="history-dot success"></span><div><strong>Washer finished</strong><small>Notification sent · completed</small></div><time>12:22</time></div><div><span class="history-dot warn"></span><div><strong>Garden watering</strong><small>Skipped · rule paused</small></div><time>06:30</time></div></div><button class="button button-secondary button-block" data-action="View run history">View full history</button></aside></div>
+          </section>
+
+          <section class="view" id="view-live">
+            <div class="page-heading heading-with-action"><div><p class="eyebrow">VIDEO MONITORING</p><h1>Live view</h1></div><div class="heading-actions"><span class="live-session"><i></i> 4 cameras online</span><button class="button button-secondary" data-action="Open full screen">⛶ Full screen</button></div></div>
+            <div class="video-toolbar"><div class="camera-tabs"><button class="selected">All cameras</button><button>Front door</button><button>Back garden</button><button>Garage</button></div><div class="video-toolbar-right"><button>▦ Grid</button><button>⚙ Stream settings</button></div></div>
+            <div class="video-grid"><article class="video-card featured"><div class="video-frame front-door"><div class="video-overlay"><span class="stream-pill"><i></i> LIVE · 1080p</span><span>12:43:18</span></div><div class="camera-scene"><span class="scene-label">FRONT DOOR</span><div class="door-shape"></div><div class="plant-shape"></div></div><button class="play-overlay">Ⅱ</button><div class="video-bottom"><span>Front door</span><span>↗</span></div></div></article><article class="video-card"><div class="video-frame garden-camera"><div class="video-overlay"><span class="stream-pill"><i></i> LIVE</span><span>12:43:18</span></div><div class="camera-scene garden-scene"><span class="scene-label">BACK GARDEN</span><div class="tree-shape"></div><div class="lawn-shape"></div></div><button class="play-overlay">Ⅱ</button><div class="video-bottom"><span>Back garden</span><span>↗</span></div></div></article><article class="video-card"><div class="video-frame garage-camera"><div class="video-overlay"><span class="stream-pill"><i></i> LIVE</span><span>12:43:18</span></div><div class="camera-scene"><span class="scene-label">GARAGE</span><div class="garage-door-shape"></div></div><button class="play-overlay">Ⅱ</button><div class="video-bottom"><span>Garage</span><span>↗</span></div></div></article><article class="video-card"><div class="video-frame living-camera"><div class="video-overlay"><span class="stream-pill"><i></i> LIVE</span><span>12:43:18</span></div><div class="camera-scene"><span class="scene-label">LIVING ROOM</span><div class="window-shape"></div><div class="sofa-shape"></div></div><button class="play-overlay">Ⅱ</button><div class="video-bottom"><span>Living room</span><span>↗</span></div></div></article></div>
+          </section>
+
+          <section class="view" id="view-playback">
+            <div class="page-heading heading-with-action"><div><p class="eyebrow">EVENT REVIEW</p><h1>Playback</h1></div><div class="heading-actions"><button class="button button-secondary" data-action="Export clips">⇩ Export clips</button><button class="button button-primary" data-action="Create clip">＋ Create clip</button></div></div>
+            <div class="playback-layout"><section class="panel playback-player"><div class="player-header"><div><span class="eyebrow">SELECTED EVENT</span><h2>Back garden · Motion detected</h2><p>Today, 11:58 · 18 sec clip · Camera + PIR sensor</p></div><button class="button button-secondary">⋮</button></div><div class="player-stage garden-camera"><div class="camera-scene garden-scene"><span class="scene-label">BACK GARDEN · 11:58</span><div class="tree-shape"></div><div class="lawn-shape"></div><div class="motion-ring"></div></div><button class="big-play">▶</button></div><div class="timeline"><span>11:57</span><div class="timeline-track"><i></i><b></b></div><span>12:01</span></div><div class="player-controls"><button>▶ Play</button><button>↶ 10s</button><button>↷ 10s</button><span class="control-spacer"></span><button>1×</button><button>⛶</button></div></section><aside class="panel event-list"><div class="panel-heading"><div><h2>Events</h2><p>Friday, Nov 20 · Home Lab</p></div><button class="text-button">Filter</button></div><div class="event-filter"><button class="selected">All</button><button>Motion</button><button>Doors</button><button>System</button></div><div class="event-items"><button class="event-item selected"><span class="event-thumbnail garden-camera">◉</span><span><strong>Motion detected</strong><small>Back garden · 11:58</small></span><span class="event-duration">18s</span></button><button class="event-item"><span class="event-thumbnail door-event">⌂</span><span><strong>Front door locked</strong><small>Main entrance · 10:32</small></span><span class="event-duration">—</span></button><button class="event-item"><span class="event-thumbnail garage-event">▣</span><span><strong>Garage opened</strong><small>Garage · 08:16</small></span><span class="event-duration">12s</span></button><button class="event-item"><span class="event-thumbnail system-event">×</span><span><strong>Station backup completed</strong><small>System · 03:14</small></span><span class="event-duration">—</span></button></div></aside></div>
+          </section>
+
+          <section class="view" id="view-settings">
+            <div class="page-heading"><div><p class="eyebrow">STATION ADMINISTRATION</p><h1>System settings</h1></div></div>
+            <div class="settings-layout"><div class="settings-nav panel"><button class="selected">Station identity</button><button>Cloud connection</button><button>Protocols & integrations</button><button>Storage & backups</button><button>Updates & diagnostics</button></div><div class="settings-content"><section class="settings-section"><div class="settings-section-heading"><div><h2>Station identity</h2></div><button class="button button-secondary" data-action="Edit station identity">Edit</button></div><div class="settings-fields"><div><span>Name</span><strong>Home Lab Station</strong></div><div><span>Station ID</span><strong class="mono">HLS-001</strong></div><div><span>Location</span><strong>Home Lab · Shenzhen</strong></div><div><span>Timezone</span><strong>Asia/Shanghai</strong></div></div></section><section class="settings-section"><div class="settings-section-heading"><div><h2>Cloud connection</h2></div><span class="setting-status waiting"><i></i> Not configured</span></div><div class="connection-card"><div class="connection-route"><div class="route-node"><span>☁</span><strong>Xthings Cloud</strong><small>Reverse proxy pending</small></div><div class="route-line"><i></i><span>LAN POC</span></div><div class="route-node"><span>×</span><strong>Home Lab Station</strong><small>this station</small></div></div><div class="connection-details"><div><span>Local API</span><strong>Online</strong></div><div><span>Transport</span><strong>LAN HTTP</strong></div><div><span>Access policy</span><strong>POC only</strong></div></div></div></section><section class="settings-section"><div class="settings-section-heading"><div><h2>Protocols & integrations</h2></div><button class="button button-secondary" data-action="Add integration">＋ Add</button></div><div class="integration-list"><div class="integration-row"><span class="integration-logo matter">M</span><div><strong>Matter fabric</strong><small>14 devices · Thread + Wi-Fi</small></div><span class="integration-status">Connected</span><button class="text-button">Manage</button></div><div class="integration-row"><span class="integration-logo zwave">Z</span><div><strong>Z-Wave JS</strong><small>6 devices · USB controller</small></div><span class="integration-status">Connected</span><button class="text-button">Manage</button></div><div class="integration-row"><span class="integration-logo ip">IP</span><div><strong>IP cameras</strong><small>4 streams · ONVIF / RTSP</small></div><span class="integration-status">Connected</span><button class="text-button">Manage</button></div></div></section></div></div>
+          </section>
+
+          <section class="view" id="view-account">
+            <div class="page-heading"><div><p class="eyebrow">ACCOUNT & ACCESS</p><h1>Account & access</h1></div></div>
+            <div class="account-hero panel"><div class="account-avatar-large">PW</div><div><span class="eyebrow">OWNER ACCOUNT</span><h2>Pingo Wu</h2><p>p@redcube.one · Owner of Home Lab Station</p><div class="account-tags"><span>Verified email</span><span>2FA enabled</span><span>Last sign-in · Today 09:42</span></div></div><button class="button button-secondary" data-action="Edit profile">Edit profile</button></div>
+            <div class="account-grid"><section class="panel"><div class="panel-heading"><div><h2>Station users</h2></div><button class="button button-primary" data-action="Invite user">＋ Invite</button></div><div class="user-list"><div class="user-row"><span class="user-avatar small">PW</span><div><strong>Pingo Wu</strong><small>p@redcube.one</small></div><span class="role-badge owner">Owner</span><button class="kebab">⋮</button></div><div class="user-row"><span class="user-avatar small teal">LY</span><div><strong>Li Yan</strong><small>li.yan@example.com</small></div><span class="role-badge">Operator</span><button class="kebab">⋮</button></div><div class="user-row"><span class="user-avatar small orange">JC</span><div><strong>J. Chen</strong><small>j.chen@example.com</small></div><span class="role-badge">Viewer</span><button class="kebab">⋮</button></div></div></section><section class="panel security-card"><div class="panel-heading"><div><h2>Sign-in & security</h2></div></div><div class="security-row"><span class="security-symbol green">✓</span><div><strong>Two-step verification</strong><small>Authenticator app · enabled</small></div><button class="text-button">Manage</button></div><div class="security-row"><span class="security-symbol blue">⌁</span><div><strong>Active sessions</strong><small>2 browsers · 1 Station bridge</small></div><button class="text-button">Review</button></div><div class="security-row"><span class="security-symbol purple">⌑</span><div><strong>Recovery methods</strong><small>Email and backup codes configured</small></div><button class="text-button">Edit</button></div><button class="button button-secondary button-block" id="openLogin">Open login / register preview</button></section></div>
+          </section>
+        </main>
+      </div>
+    </div>
+
+    <nav class="mobile-dock" aria-label="Mobile navigation">
+      <button class="nav-item active" data-view="overview"><span class="nav-icon">⌂</span><span>Home</span></button>
+      <button class="nav-item" data-view="activity"><span class="nav-icon">◴</span><span>Activity</span><b class="alert-count">7</b></button>
+      <button class="nav-item" data-view="devices"><span class="nav-icon">◈</span><span>Devices</span><b>24</b></button>
+      <button class="nav-item" data-view="live"><span class="nav-icon">◉</span><span>Cameras</span></button>
+      <button class="nav-item mobile-more" id="mobileMore" type="button"><span class="nav-icon">⋯</span><span>More</span></button>
+    </nav>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    <div class="sidebar-scrim" id="sidebarScrim"></div>
+    <div class="modal-backdrop" id="riskEventModal" hidden>
+      <div class="risk-event-modal" role="dialog" aria-modal="true" aria-labelledby="riskEventModalTitle" aria-describedby="riskEventModalSummary">
+        <button class="modal-close" data-close-modal aria-label="Close risk event details">×</button>
+        <header class="risk-event-modal-header">
+          <span class="risk-event-modal-icon" id="riskEventModalIcon" aria-hidden="true">◉</span>
+          <div>
+            <div class="risk-event-modal-labels"><span class="eyebrow">RISK EVENT</span><span class="risk-event-modal-severity" id="riskEventModalSeverity">High risk</span></div>
+            <h2 id="riskEventModalTitle">Risk event</h2>
+            <p id="riskEventModalMeta"></p>
+          </div>
+        </header>
+        <div class="risk-event-modal-content">
+          <div class="risk-event-modal-media" id="riskEventModalMedia" hidden></div>
+          <section class="risk-event-modal-ai" id="riskEventModalAI" hidden></section>
+          <p class="risk-event-modal-summary" id="riskEventModalSummary"></p>
+          <dl class="risk-event-facts" id="riskEventModalFacts"></dl>
+          <section class="risk-event-recommendation">
+            <span>Recommended next step</span>
+            <p id="riskEventModalRecommendation"></p>
+          </section>
+        </div>
+        <footer class="risk-event-modal-actions">
+          <button class="button button-secondary" data-close-modal>Close</button>
+          <button class="button button-primary" id="reviewRiskEvent">Review in Activity</button>
+        </footer>
+      </div>
+    </div>
+    <div class="modal-backdrop" id="areaModal" hidden><div class="area-modal"><button class="modal-close" data-close-modal>×</button><p class="eyebrow">DEVICE ORGANIZATION</p><h2>Assign an Area</h2><div class="area-assignment-device"><span class="device-thumb lock-thumb">◈</span><div><strong id="areaDeviceName">Device</strong><small>Area membership applies to filters and automations.</small></div></div><label class="modal-field">Area<select id="areaSelect"><option>Living Room</option><option>Main Entrance</option><option>Bedroom Wing</option><option>Back Garden</option><option>Laundry</option><option>Unassigned</option></select></label><div class="modal-actions"><button class="button button-secondary" data-close-modal>Cancel</button><button class="button button-primary" id="saveAreaAssignment">Save area</button></div></div></div>
+    <div class="modal-backdrop" id="deviceControlModal" hidden><div class="device-control-modal"><button class="modal-close" data-close-modal>×</button><div class="device-control-header"><div><p class="eyebrow">DEVICE CONTROL</p><h2 id="controlDeviceTitle">Device</h2><p id="controlDeviceSubtitle">Area · Capability profile</p></div><span class="control-profile-badge">Unified profile</span></div><div class="control-status-bar" id="controlStatusBar"></div><div class="control-tabs"><button class="selected" data-control-tab="control">Control</button><button data-control-tab="activity">Activity</button><button data-control-tab="automation">Automation</button><button data-control-tab="info">Device info</button></div><div id="controlPanelContent"></div></div></div>
+    <div class="modal-backdrop" id="dashboardPickerModal" hidden><div class="dashboard-picker-modal"><button class="modal-close" data-close-modal>×</button><p class="eyebrow">OVERVIEW DASHBOARD</p><h2>Add a device control</h2><div class="dashboard-device-list">
+      <label><span class="device-thumb sensor-thumb">⌁</span><span><strong>Laundry leak sensor</strong><small>Sensor · Battery 76%</small></span><input type="radio" name="dashboardDevice" value="laundry-leak-sensor" /></label>
+      <label><span class="device-thumb light-thumb">☼</span><span><strong>Living room ceiling</strong><small>Lighting · Matter</small></span><input type="radio" name="dashboardDevice" value="living-room-ceiling" /></label>
+      <label><span class="device-thumb lock-thumb">⌂</span><span><strong>Front door lock</strong><small>Access control · Matter</small></span><input type="radio" name="dashboardDevice" value="front-door-lock" /></label>
+      <label><span class="device-thumb climate-thumb">≈</span><span><strong>Heat pump</strong><small>Climate · Matter</small></span><input type="radio" name="dashboardDevice" value="heat-pump" /></label>
+    </div><div class="modal-actions"><button class="button button-secondary" data-close-modal>Cancel</button><button class="button button-primary" id="confirmDashboardDevice">Add to Overview</button></div></div></div>
+    <div class="modal-backdrop" id="themeModal" hidden>
+      <div class="theme-modal" role="dialog" aria-modal="true" aria-labelledby="themeModalTitle">
+        <button class="modal-close" data-close-modal aria-label="Close appearance settings">×</button>
+        <div class="theme-modal-heading">
+          <span class="theme-heading-orb" aria-hidden="true"><i></i></span>
+          <div><p class="eyebrow">APPEARANCE</p><h2 id="themeModalTitle">Choose your home look</h2></div>
+        </div>
+        <div class="theme-grid" role="list">
+          <button class="theme-option selected" data-theme-choice="living" type="button" aria-pressed="true">
+            <span class="theme-preview theme-preview-living"><i></i><b></b><em></em></span>
+            <span class="theme-option-copy"><strong>Living</strong><small>Soft mineral, teal focus</small></span>
+            <span class="theme-check">✓</span>
+          </button>
+          <button class="theme-option" data-theme-choice="minimalist" type="button" aria-pressed="false">
+            <span class="theme-preview theme-preview-minimalist"><i></i><b></b><em></em></span>
+            <span class="theme-option-copy"><strong>Minimalist</strong><small>Cool gray, clear hierarchy</small></span>
+            <span class="theme-check">✓</span>
+          </button>
+          <button class="theme-option" data-theme-choice="sage" type="button" aria-pressed="false">
+            <span class="theme-preview theme-preview-sage"><i></i><b></b><em></em></span>
+            <span class="theme-option-copy"><strong>Sage</strong><small>Quiet green, natural tone</small></span>
+            <span class="theme-check">✓</span>
+          </button>
+          <button class="theme-option" data-theme-choice="night" type="button" aria-pressed="false">
+            <span class="theme-preview theme-preview-night"><i></i><b></b><em></em></span>
+            <span class="theme-option-copy"><strong>Night</strong><small>Low light, warm status colors</small></span>
+            <span class="theme-check">✓</span>
+          </button>
+          <button class="theme-option" id="customThemeChoice" data-theme-choice="custom" type="button" aria-pressed="false" hidden>
+            <span class="theme-preview theme-preview-custom"><i></i><b></b><em></em></span>
+            <span class="theme-option-copy"><strong id="customThemeName">Custom theme</strong><small>Uploaded from your device</small></span>
+            <span class="theme-check">✓</span>
+          </button>
+        </div>
+        <section class="custom-theme-panel" aria-labelledby="customThemeTitle">
+          <div class="custom-theme-heading">
+            <div><span class="section-kicker">YOUR THEME</span><h3 id="customThemeTitle">Bring your own palette</h3></div>
+            <span class="local-badge">Stored on this browser</span>
+          </div>
+          <p class="theme-schema-note">Upload a small JSON theme with page, surface, text and primary colors.</p>
+          <div class="custom-theme-actions">
+            <label class="button button-primary upload-theme-button">
+              Upload JSON
+              <input id="themeUpload" type="file" accept="application/json,.json" />
+            </label>
+            <button class="button button-secondary" id="downloadThemeTemplate" type="button">Download starter file</button>
+            <button class="text-button danger-text" id="deleteCustomTheme" type="button" hidden>Remove custom theme</button>
+          </div>
+        </section>
+      </div>
+    </div>
+    <div class="modal-backdrop" id="addDeviceModal" hidden><div class="add-device-modal">
+      <button class="modal-close" data-close-modal>×</button>
+      <div class="device-wizard-header"><div><p class="eyebrow">ADD TO HOME LAB STATION</p><h2 id="wizardTitle">Add a device</h2></div><span class="control-profile-badge">Local device setup</span></div>
+      <div class="wizard-progress" id="wizardProgress"><div class="active"><span>1</span><strong>Device</strong></div><i></i><div><span>2</span><strong>Connect</strong></div><i></i><div><span>3</span><strong>Profile</strong></div></div>
+      <div class="wizard-step active" data-wizard-step="1">
+        <div class="protocol-choice-grid">
+          <button class="protocol-choice" type="button" data-add-protocol="Matter"><span class="protocol-mark matter">M</span><span><strong>Matter device</strong><small>Thread, Wi-Fi or Ethernet device</small></span><b>Scan QR or enter setup code</b></button>
+          <button class="protocol-choice" type="button" data-add-protocol="Z-Wave"><span class="protocol-mark zwave">Z</span><span><strong>Z-Wave device</strong><small>Z-Wave Plus or Long Range device</small></span><b>Use SmartStart or start inclusion</b></button>
+        </div>
+        <div class="wizard-note"><span>i</span><p>Choose how this device joins your home. Station will guide you through its native setup and create one unified device profile.</p></div>
+      </div>
+      <div class="wizard-step" data-wizard-step="2" id="wizardPairStep"></div>
+      <div class="wizard-step" data-wizard-step="3" id="wizardProfileStep"></div>
+      <div class="wizard-footer"><button class="button button-secondary" id="wizardBack" type="button">Cancel</button><button class="button button-primary" id="wizardNext" type="button" disabled>Continue</button></div>
+    </div></div>
+    <div class="modal-backdrop" id="authModal" hidden><div class="auth-modal"><button class="modal-close" data-close-modal>×</button><div class="auth-brand"><span>×</span><strong>Xthings account</strong></div><div class="auth-tabs"><button class="selected" data-auth-tab="login">Sign in</button><button data-auth-tab="register">Create account</button></div><div class="auth-panel" data-auth-panel="login"><p class="auth-kicker">WELCOME BACK</p><h2>Sign in to Xthings Cloud</h2><label>Email<input type="email" value="p@redcube.one" /></label><label>Password<input type="password" value="password" /></label><div class="auth-options"><label class="check-line"><input type="checkbox" checked /> Remember me</label><button class="text-button">Forgot password?</button></div><button class="button button-primary button-block" data-action="Sign in">Sign in</button><div class="divider"><span>or continue with</span></div><div class="social-row"><button>Google</button><button>Apple</button></div></div><div class="auth-panel" data-auth-panel="register" hidden><p class="auth-kicker">NEW TO XTHINGS</p><h2>Create your account</h2><label>Full name<input type="text" placeholder="Your name" /></label><label>Email<input type="email" placeholder="you@example.com" /></label><label>Password<input type="password" placeholder="At least 8 characters" /></label><label class="check-line"><input type="checkbox" checked /> I agree to the Xthings terms</label><button class="button button-primary button-block" data-action="Create account">Create account</button></div><p class="auth-footer">By continuing, you agree to keep your Station access secure.</p></div></div>
+    <div class="modal-backdrop" id="helpModal" hidden><div class="help-modal"><button class="modal-close" data-close-modal>×</button><span class="help-icon">?</span><h2>Station guide</h2><div class="help-steps"><div><b>1</b><span>Pair devices on Station</span></div><div><b>2</b><span>Build automations that run locally</span></div><div><b>3</b><span>Operate and review from Cloud</span></div></div><button class="button button-primary button-block" data-close-modal>Got it</button></div></div>
+    <script src="./vendor/hls.min.js"></script>
+    <script src="./app.js?v=20261213-control-logline"></script>
+    <script src="./station-live.js?v=20261213-device-settings6"></script>
+  </body>
+</html>
