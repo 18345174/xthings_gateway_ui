@@ -102,15 +102,24 @@ class HAState:
 
 class HomeAssistant:
     def __init__(self) -> None:
-        env = read_env(ENV_FILE)
+        env: dict[str, str] = {}
+        if ENV_FILE.is_file():
+            try:
+                env = read_env(ENV_FILE)
+            except OSError:
+                env = {}
         self.state = HAState(
-            access_token=env["HA_POC_ACCESS_TOKEN"],
-            refresh_token=env["HA_POC_REFRESH_TOKEN"],
+            access_token=env.get("HA_POC_ACCESS_TOKEN", ""),
+            refresh_token=env.get("HA_POC_REFRESH_TOKEN", ""),
             client_id=env.get("HA_POC_CLIENT_ID", "http://127.0.0.1:8123/"),
         )
         self._token_lock = threading.Lock()
         self._stream_lock = threading.RLock()
         self._stream_cache: dict[str, tuple[str, float]] = {}
+
+    @property
+    def available(self) -> bool:
+        return bool(self.state.access_token or self.state.refresh_token)
 
     def _form_request(self, path: str, data: dict[str, str]) -> dict:
         encoded = urllib.parse.urlencode(data).encode()
@@ -124,6 +133,8 @@ class HomeAssistant:
             return json.loads(response.read() or b"{}")
 
     def refresh_access_token(self) -> None:
+        if not self.state.refresh_token:
+            raise RuntimeError("Home Assistant token is not configured")
         with self._token_lock:
             result = self._form_request(
                 "/auth/token",
@@ -152,6 +163,8 @@ class HomeAssistant:
         payload: dict | None = None,
         retry: bool = True,
     ) -> bytes:
+        if not self.available:
+            raise RuntimeError("Home Assistant token is not configured")
         headers = {"Authorization": f"Bearer {self.state.access_token}"}
         data = None
         if payload is not None:
@@ -2243,8 +2256,18 @@ def discover_cameras(states: list[dict]) -> list[dict]:
 
 
 def summary() -> dict:
-    states = HA.states()
-    config = HA.config()
+    states: list[dict] = []
+    config: dict = {}
+    ha_status = "not_configured"
+    if HA.available:
+        try:
+            states = HA.states()
+            config = HA.config()
+            ha_status = "connected"
+        except Exception:
+            states = []
+            config = {}
+            ha_status = "offline"
     cameras = discover_cameras(states)
     onvif_online = sum(1 for camera in cameras if camera["online"])
     matter_up = tcp_health(MATTER_HOST, MATTER_PORT)
@@ -2273,7 +2296,7 @@ def summary() -> dict:
         },
         "connectors": {
             "home_assistant": {
-                "status": "connected",
+                "status": ha_status,
                 "url": "http://127.0.0.1:8123",
                 "version": config.get("version"),
             },
@@ -2674,6 +2697,9 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_error_json(HTTPStatus.NOT_FOUND, "API route not found")
 
     def proxy_stream(self, upstream_path: str, *, retry: bool = True) -> None:
+        if not HA.available:
+            self.send_error_json(502, "Home Assistant token is not configured")
+            return
         request = urllib.request.Request(
             HA_BASE + upstream_path,
             headers={"Authorization": f"Bearer {HA.state.access_token}"},
@@ -2686,7 +2712,7 @@ class Handler(SimpleHTTPRequestHandler):
                     body = gzip.decompress(body)
         except urllib.error.HTTPError as error:
             if error.code == HTTPStatus.UNAUTHORIZED and retry:
-                self.refresh_access_token()
+                HA.refresh_access_token()
                 self.proxy_stream(upstream_path, retry=False)
                 return
             self.send_error_json(502, f"Stream proxy unavailable: {error}")
