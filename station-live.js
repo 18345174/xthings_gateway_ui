@@ -663,6 +663,12 @@
 
   let pendingLock = null;
   let lockPanelView = "control";
+  let fingerprintCapture = null;
+  let fingerprintSeenKey = "";
+  let fingerprintCancelUntil = 0;
+  const revealedPins = new Set();
+  const pendingUserState = new Set();
+  let openFingerprintMenu = "";
   const lockDetailCache = new Map();
 
   function paintLiveLockControl(detail) {
@@ -697,8 +703,14 @@
     document.querySelectorAll("#deviceControlModal [data-control-tab]").forEach((button) => {
       button.classList.toggle("selected", button.dataset.controlTab === lockPanelView);
     });
+    syncFingerprintCapture(detail);
+    if (lockPanelView === "activity") {
+      content.innerHTML = lockActivityMarkup(detail);
+      return;
+    }
     if (lockPanelView === "user") {
       content.innerHTML = lockUserMarkup(detail);
+      bindLockUserForm(detail);
       return;
     }
     const operations = (detail.log || []).filter((item) => ["lock", "unlock", "alert"].includes(item.kind));
@@ -746,18 +758,398 @@
     return "Lock state unavailable";
   }
 
-  function lockUserMarkup(detail) {
-    const users = Array.isArray(detail.users) ? detail.users : [];
-    const fingerprints = Array.isArray(detail.fingerprints) ? detail.fingerprints : [];
-    const rows = users.length
-      ? users.map((user) => {
-          const prints = fingerprints.filter((item) => item.user_id === user.user_id).length;
-          const meta = [prints ? (prints === 1 ? "Fingerprint" : `${prints} fingerprints`) : "", typeof user.type === "string" ? user.type : ""].filter(Boolean).join(" · ") || "Lock user";
-          const name = String(user.name || "").trim() || (user.user_id === 0 || user.user_id ? `User ${user.user_id}` : "User");
-          return `<div class="lock-user-row"><div><strong>${escapeHtml(name)}</strong><small>${escapeHtml(meta)}</small></div><b class="${user.active ? "" : "off"}">${user.active ? "Active" : "Inactive"}</b></div>`;
+  function lockEventActor(item) {
+    const name = String(item.user_name || "").trim();
+    if (name) return name;
+    if (item.user_id === 0 || item.user_id) return `User ${item.user_id}`;
+    return "Not reported";
+  }
+
+  function lockActivityMarkup(detail) {
+    const events = (detail.log || []).filter((item) => ["lock", "unlock", "alert"].includes(item.kind)).slice().reverse();
+    const rows = events.length
+      ? events.map((item) => {
+          const actor = lockEventActor(item);
+          const action = item.kind === "unlock" ? "Opened by" : item.kind === "lock" ? "Locked by" : "Reported by";
+          return `<div class="lock-activity-row"><span class="activity-marker ${item.kind === "alert" ? "orange" : item.kind === "unlock" ? "blue" : "green"}"></span><div><strong>${escapeHtml(lockEventTitle(item))}</strong><small>${escapeHtml(action)} ${escapeHtml(actor)} · ${escapeHtml(item.operation_method || "Unknown method")}</small></div><time>${escapeHtml(lockEventTime(item.time))}</time></div>`;
         }).join("")
+      : `<div class="lock-user-empty">No lock activity yet</div>`;
+    return `<section class="control-card lock-user-card"><div class="control-card-heading"><div><h3>Activity</h3></div></div><div class="lock-activity-list">${rows}</div></section>`;
+  }
+
+  function fingerprintIcon() {
+    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4"></path><path d="M14 13.12c0 2.38 0 6.38-1 8.88"></path><path d="M17.29 21.02c.12-.6.43-2.3.5-3.02"></path><path d="M2 12a10 10 0 0 1 18-6"></path><path d="M2 16h.01"></path><path d="M21.8 16c.2-2 .131-5.354 0-6"></path><path d="M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2"></path><path d="M8.65 22c.21-.66.45-1.32.57-2"></path><path d="M9 6.8a6 6 0 0 1 9 5.2v2"></path></svg>`;
+  }
+
+  function pinEyeIcon(visible) {
+    return visible
+      ? `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3 3l18 18"></path><path d="M10.6 6.2A10.7 10.7 0 0 1 12 6c6.5 0 10 6 10 6a18 18 0 0 1-4.1 4.6"></path><path d="M6.1 6.1C3.7 7.8 2 12 2 12s3.5 6 10 6c1.3 0 2.5-.2 3.6-.7"></path></svg>`
+      : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z"></path><circle cx="12" cy="12" r="3"></circle></svg>`;
+  }
+
+  function lockUserMarkup(detail) {
+    const users = (Array.isArray(detail.users) ? detail.users : []).slice().sort((a, b) => Number(a.user_id) - Number(b.user_id));
+    const fingerprints = Array.isArray(detail.fingerprints) ? detail.fingerprints : [];
+    const captureBusy = fingerprintCapture && fingerprintCapture.phase !== "failed" && fingerprintCapture.phase !== "completed";
+    const rows = users.length
+      ? `<div class="lock-user-head"><span>Slot ID</span><span>User name</span><span>PIN code</span><span>Fingerprints</span><span>Status</span></div>${users.map((user) => {
+          const prints = fingerprints.filter((item) => item.user_id === user.user_id).sort((a, b) => a.slot - b.slot);
+          const name = String(user.name || "").trim() || "User";
+          const pin = String(user.pin || "");
+          const visible = Boolean(pin) && revealedPins.has(user.user_id);
+          const pinCell = pin
+            ? `<span class="lock-pin"><b>${visible ? escapeHtml(pin) : "•".repeat(pin.length)}</b><button class="lock-pin-toggle" type="button" data-toggle-pin="${user.user_id}" aria-label="${visible ? "Hide PIN" : "Show PIN"}">${pinEyeIcon(visible)}</button></span>`
+            : `<span class="lock-pin-missing">Unavailable</span>`;
+          const chips = prints.map((item) => {
+            const key = `${user.user_id}:${item.slot}`;
+            const open = openFingerprintMenu === key;
+            return `<span class="lock-print-item"><button class="lock-print-icon${open ? " selected" : ""}" type="button" data-fingerprint-menu="${key}" aria-label="Fingerprint ${item.slot}" aria-expanded="${open ? "true" : "false"}">${fingerprintIcon()}</button>${open ? `<span class="lock-print-menu"><button type="button" data-edit-fingerprint="${key}">Edit</button><button class="danger" type="button" data-delete-fingerprint="${key}">Delete</button></span>` : ""}</span>`;
+          }).join("");
+          return `<div class="lock-user-row"><span>${escapeHtml(String(user.user_id))}</span><strong>${escapeHtml(name)}</strong>${pinCell}<div class="lock-print-line">${chips}<button class="lock-print-icon lock-print-add" type="button" data-add-fingerprint="${user.user_id}" aria-label="Add fingerprint" ${captureBusy ? "disabled" : ""}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14"></path><path d="M5 12h14"></path></svg></button></div><button class="lock-user-state${user.active ? "" : " off"}" type="button" data-user-state="${user.user_id}" data-active="${user.active ? "1" : "0"}">${user.active ? "Active" : "Disabled"}</button></div>`;
+        }).join("")}`
       : `<div class="lock-user-empty">No users on this lock yet</div>`;
-    return `<section class="control-card lock-user-card"><div class="control-card-heading"><div><h3>Users</h3></div><span>${users.length}</span></div><div class="lock-user-list">${rows}</div></section>`;
+    return `<section class="control-card lock-user-card"><div class="lock-user-list">${rows}</div><div class="lock-user-footer"><button class="lock-add-user" type="button" data-add-user>Add user</button></div></section>`;
+  }
+
+  function closeLockUserDialog() {
+    document.querySelector(".lock-user-dialog")?.remove();
+  }
+
+  function openLockUserDialog(detail) {
+    closeLockUserDialog();
+    const users = Array.isArray(detail.users) ? detail.users : [];
+    const used = new Set(users.map((user) => Number(user.user_id)));
+    let slot = 1;
+    while (used.has(slot) && slot < 250) slot += 1;
+    const dialog = document.createElement("div");
+    dialog.className = "modal-backdrop lock-user-dialog";
+    dialog.innerHTML = `<form class="lock-user-dialog-card"><button class="modal-close" type="button" data-close-user-dialog>×</button><h2>Add user</h2><p>The name and PIN are stored on this lock.</p><label>Name<input name="name" maxlength="32" required></label><label>PIN<input name="pin" type="password" inputmode="numeric" autocomplete="off" minlength="4" maxlength="10" required></label><label>Slot ID<input name="user_id" type="number" min="1" max="250" step="1" value="${slot}" required></label><div class="lock-user-form-actions"><button type="button" data-close-user-dialog>Cancel</button><button type="submit">Save</button></div></form>`;
+    const form = dialog.querySelector("form");
+    const close = () => dialog.remove();
+    dialog.addEventListener("click", (event) => {
+      if (event.target === dialog) close();
+    });
+    dialog.querySelectorAll("[data-close-user-dialog]").forEach((button) => button.addEventListener("click", close));
+    dialog.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") close();
+    });
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const data = new FormData(form);
+      const name = String(data.get("name") || "").trim();
+      const pin = String(data.get("pin") || "");
+      const userId = Number(data.get("user_id"));
+      if (!Number.isInteger(userId) || userId < 1 || userId > 250) {
+        showPocNotice("Slot ID must be between 1 and 250");
+        return;
+      }
+      form.querySelector("input[name='pin']").value = "";
+      const submit = form.querySelector("[type='submit']");
+      if (submit) submit.disabled = true;
+      try {
+        const response = await fetch(`/api/station/zwave/node/${detail.node_id}/users`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          cache: "no-store",
+          body: JSON.stringify({ name, pin, user_id: userId }),
+        });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(payload.error || payload.message || "Unable to add user");
+        close();
+        showPocNotice("User added");
+        const modal = document.getElementById("deviceControlModal");
+        if (modal) modal.dataset.lockSignature = "";
+        await refreshLiveLockDetail(detail.id, detail.node_id);
+      } catch (error) {
+        if (submit) submit.disabled = false;
+        showPocNotice(error.message || "Unable to add user");
+      }
+    });
+    document.body.appendChild(dialog);
+    form.querySelector("input[name='name']")?.focus();
+  }
+
+  function bindLockUserForm(detail) {
+    const content = document.getElementById("controlPanelContent");
+    content?.querySelector("[data-add-user]")?.addEventListener("click", () => openLockUserDialog(detail));
+    content?.querySelectorAll("[data-toggle-pin]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const userId = Number(button.dataset.togglePin);
+        if (revealedPins.has(userId)) revealedPins.delete(userId);
+        else revealedPins.add(userId);
+        paintLiveLockControl(detail);
+      });
+    });
+    content?.querySelectorAll("[data-fingerprint-menu]").forEach((button) => {
+      button.addEventListener("click", (event) => {
+        event.stopPropagation();
+        const key = button.dataset.fingerprintMenu;
+        openFingerprintMenu = openFingerprintMenu === key ? "" : key;
+        paintLiveLockControl(detail);
+      });
+    });
+    content?.querySelectorAll("[data-add-fingerprint]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const userId = Number(button.dataset.addFingerprint);
+        const user = (detail.users || []).find((item) => item.user_id === userId);
+        if (user) startFingerprintCapture(detail, user);
+      });
+    });
+    content?.querySelectorAll("[data-edit-fingerprint]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const [userId, slot] = String(button.dataset.editFingerprint || "").split(":").map(Number);
+        const user = (detail.users || []).find((item) => item.user_id === userId);
+        if (user) startFingerprintCapture(detail, user, slot);
+      });
+    });
+    content?.querySelectorAll("[data-delete-fingerprint]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const [userId, slot] = String(button.dataset.deleteFingerprint || "").split(":").map(Number);
+        openFingerprintMenu = "";
+        deleteLockFingerprint(detail, userId, slot);
+      });
+    });
+    content?.querySelectorAll("[data-user-state]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const userId = Number(button.dataset.userState);
+        confirmLockUserState(detail, userId, button.dataset.active !== "1");
+      });
+    });
+  }
+
+  function confirmLockUserState(detail, userId, active) {
+    if (!Number.isInteger(userId) || pendingUserState.has(userId)) return;
+    document.querySelector(".lock-user-state-dialog")?.remove();
+    const user = (detail.users || []).find((item) => item.user_id === userId);
+    const name = String(user?.name || "").trim() || `User ${userId}`;
+    const dialog = document.createElement("div");
+    dialog.className = "modal-backdrop lock-user-dialog lock-user-state-dialog";
+    dialog.innerHTML = `<div class="lock-user-dialog-card"><h2>${active ? "Enable user" : "Disable user"}</h2><p>${escapeHtml(name)} ${active ? "will be able to unlock this lock again." : "will no longer be able to unlock this lock."}</p><div class="lock-user-form-actions"><button type="button" data-cancel-state>Cancel</button><button class="primary" type="button" data-confirm-state>${active ? "Enable" : "Disable"}</button></div></div>`;
+    const close = () => dialog.remove();
+    dialog.querySelector("[data-cancel-state]").addEventListener("click", close);
+    dialog.addEventListener("click", (event) => { if (event.target === dialog) close(); });
+    dialog.querySelector("[data-confirm-state]").addEventListener("click", () => {
+      close();
+      setLockUserActive(detail, userId, active);
+    });
+    document.body.appendChild(dialog);
+  }
+
+  async function setLockUserActive(detail, userId, active) {
+    if (!Number.isInteger(userId) || pendingUserState.has(userId)) return;
+    pendingUserState.add(userId);
+    paintLiveLockControl(detail);
+    try {
+      const response = await fetch(`/api/station/zwave/node/${detail.node_id}/users/${userId}/state`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        cache: "no-store",
+        body: JSON.stringify({ active }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.error || payload.message || "Unable to update user");
+      showPocNotice(active ? "User enabled" : "User disabled");
+      pendingUserState.delete(userId);
+      const modal = document.getElementById("deviceControlModal");
+      if (modal) modal.dataset.lockSignature = "";
+      await refreshLiveLockDetail(detail.id, detail.node_id);
+    } catch (error) {
+      pendingUserState.delete(userId);
+      showPocNotice(error.message || "Unable to update user");
+      paintLiveLockControl(detail);
+    }
+  }
+
+  async function deleteLockFingerprint(detail, userId, slot) {
+    if (!Number.isInteger(userId) || !Number.isInteger(slot)) return;
+    try {
+      const response = await fetch(`/api/station/zwave/node/${detail.node_id}/users/${userId}/fingerprints/${slot}/delete`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        cache: "no-store",
+        body: "{}",
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.error || payload.message || "Unable to remove fingerprint");
+      showPocNotice("Fingerprint removed");
+      const modal = document.getElementById("deviceControlModal");
+      if (modal) modal.dataset.lockSignature = "";
+      await refreshLiveLockDetail(detail.id, detail.node_id);
+    } catch (error) {
+      showPocNotice(error.message || "Unable to remove fingerprint");
+    }
+  }
+
+  function fingerprintIdentity(detail) {
+    const learning = detail?.fingerprint_learning || {};
+    return `${detail?.node_id}|${learning.status || "idle"}|${learning.user_id ?? ""}|${learning.slot ?? ""}`;
+  }
+
+  const fingerprintRidges = [
+    "M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4",
+    "M14 13.12c0 2.38 0 6.38-1 8.88",
+    "M8.65 22c.21-.66.45-1.32.57-2",
+    "M9 6.8a6 6 0 0 1 9 5.2v2",
+    "M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2",
+    "M17.29 21.02c.12-.6.43-2.3.5-3.02",
+    "M21.8 16c.2-2 .131-5.354 0-6",
+    "M2 12a10 10 0 0 1 18-6",
+    "M2 16h.01",
+  ];
+
+  function noteFingerprintSteps(remaining) {
+    if (!fingerprintCapture || !Number.isInteger(remaining)) return;
+    fingerprintCapture.stepsRemaining = remaining;
+    if (!Number.isInteger(fingerprintCapture.totalSteps) || remaining > fingerprintCapture.totalSteps) fingerprintCapture.totalSteps = remaining;
+  }
+
+  function fingerprintProgress(capture) {
+    const total = Number.isInteger(capture.totalSteps) ? capture.totalSteps : 0;
+    const remaining = Number.isInteger(capture.stepsRemaining) ? capture.stepsRemaining : total;
+    if (capture.phase === "completed") return { done: Math.max(total, 1), total: Math.max(total, 1) };
+    return { done: total > 0 ? Math.max(0, total - remaining) : 0, total };
+  }
+
+  function fingerprintProgressMarkup(done, total) {
+    const lit = total > 0 ? Math.round((done / total) * fingerprintRidges.length) : 0;
+    const paths = fingerprintRidges.map((d, index) => `<path d="${d}" class="${index < lit ? "on" : ""}"></path>`).join("");
+    return `<svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
+  }
+
+  function fingerprintMarkup() {
+    return `<div class="lock-user-dialog-card fingerprint-capture"><h2>Add fingerprint</h2><p class="fp-user"></p><div class="fingerprint-progress" aria-hidden="true"></div><p class="fp-status"></p><p class="fp-steps"></p><div class="lock-user-form-actions"><button type="button" data-cancel-fingerprint>Cancel</button></div></div>`;
+  }
+
+  function updateFingerprintCaptureView() {
+    if (!fingerprintCapture) {
+      document.querySelector(".lock-fingerprint-dialog")?.remove();
+      return;
+    }
+    let dialog = document.querySelector(".lock-fingerprint-dialog");
+    if (!dialog) {
+      dialog = document.createElement("div");
+      dialog.className = "modal-backdrop lock-fingerprint-dialog";
+      dialog.innerHTML = fingerprintMarkup();
+      dialog.querySelector("[data-cancel-fingerprint]").addEventListener("click", () => cancelFingerprintCapture());
+      document.body.appendChild(dialog);
+    }
+    dialog.classList.toggle("is-failed", fingerprintCapture.phase === "failed");
+    dialog.classList.toggle("is-done", fingerprintCapture.phase === "completed");
+    dialog.querySelector("h2").textContent = fingerprintCapture.slot ? "Replace fingerprint" : "Add fingerprint";
+    dialog.querySelector(".fp-user").textContent = fingerprintCapture.userName;
+    const status = dialog.querySelector(".fp-status");
+    const steps = dialog.querySelector(".fp-steps");
+    const cancel = dialog.querySelector("[data-cancel-fingerprint]");
+    const progress = fingerprintProgress(fingerprintCapture);
+    dialog.querySelector(".fingerprint-progress").innerHTML = fingerprintProgressMarkup(progress.done, progress.total);
+    const count = progress.total > 0 ? `${progress.done} of ${progress.total}` : "";
+    if (fingerprintCapture.phase === "completed") {
+      status.textContent = "Fingerprint saved";
+      steps.textContent = count;
+      cancel.textContent = "Close";
+    } else if (fingerprintCapture.phase === "failed") {
+      status.textContent = fingerprintCapture.message || "Fingerprint was not captured";
+      steps.textContent = count;
+      cancel.textContent = "Close";
+    } else {
+      status.textContent = "Place a finger on the reader";
+      steps.textContent = count || "Waiting for the reader";
+      cancel.textContent = "Cancel";
+    }
+  }
+
+  async function startFingerprintCapture(detail, user, slot = null) {
+    if (fingerprintCapture && fingerprintCapture.phase !== "failed" && fingerprintCapture.phase !== "completed") return;
+    const name = String(user.name || "").trim() || `User ${user.user_id}`;
+    fingerprintSeenKey = "";
+    fingerprintCancelUntil = 0;
+    openFingerprintMenu = "";
+    fingerprintCapture = { nodeId: detail.node_id, deviceId: detail.id, userId: user.user_id, userName: name, slot, phase: "starting", stepsRemaining: null, totalSteps: null, message: "" };
+    updateFingerprintCaptureView();
+    try {
+      const response = await fetch(`/api/station/zwave/node/${detail.node_id}/users/${user.user_id}/fingerprints`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        cache: "no-store",
+        body: JSON.stringify(Number.isInteger(slot) ? { timeout: 60, slot } : { timeout: 60 }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.error || payload.message || "Unable to start fingerprint capture");
+      if (!fingerprintCapture || fingerprintCapture.userId !== user.user_id) return;
+      fingerprintCapture.phase = "learning";
+      updateFingerprintCaptureView();
+      const modal = document.getElementById("deviceControlModal");
+      if (modal) modal.dataset.lockSignature = "";
+      await refreshLiveLockDetail(detail.id, detail.node_id);
+    } catch (error) {
+      if (!fingerprintCapture || fingerprintCapture.userId !== user.user_id) return;
+      fingerprintCapture.phase = "failed";
+      fingerprintCapture.message = error.message || "Unable to start fingerprint capture";
+      updateFingerprintCaptureView();
+    }
+  }
+
+  async function cancelFingerprintCapture() {
+    const capture = fingerprintCapture;
+    const closing = !capture || capture.phase === "failed" || capture.phase === "completed";
+    fingerprintCapture = null;
+    updateFingerprintCaptureView();
+    if (closing || !capture) return;
+    fingerprintCancelUntil = Date.now() + 5000;
+    try {
+      await fetch(`/api/station/zwave/node/${capture.nodeId}/fingerprints/cancel`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        cache: "no-store",
+        body: "{}",
+      });
+    } catch (error) {
+      showPocNotice(error.message || "Unable to cancel fingerprint capture");
+    }
+  }
+
+  function syncFingerprintCapture(detail) {
+    const learning = detail.fingerprint_learning || {};
+    const identity = fingerprintIdentity(detail);
+    if (learning.status === "learning") fingerprintSeenKey = "";
+    if (["completed", "failed", "cancelled"].includes(learning.status) && fingerprintSeenKey === identity) {
+      updateFingerprintCaptureView();
+      return;
+    }
+    if (Date.now() < fingerprintCancelUntil && learning.status === "learning") return;
+    if (!fingerprintCapture || fingerprintCapture.nodeId !== detail.node_id) {
+      if (learning.status === "learning") {
+        const user = (detail.users || []).find((item) => item.user_id === learning.user_id);
+        fingerprintCapture = {
+          nodeId: detail.node_id,
+          deviceId: detail.id,
+          userId: learning.user_id,
+          userName: String(user?.name || "").trim() || (learning.user_id ? `User ${learning.user_id}` : "User"),
+          phase: "learning",
+          stepsRemaining: null,
+          totalSteps: null,
+          message: "",
+        };
+        noteFingerprintSteps(learning.steps_remaining);
+      }
+    } else if (learning.status === "learning") {
+      fingerprintCapture.phase = "learning";
+      noteFingerprintSteps(learning.steps_remaining);
+    } else if (learning.status === "completed" && fingerprintCapture.phase !== "completed") {
+      fingerprintCapture.phase = "completed";
+      fingerprintSeenKey = identity;
+      window.setTimeout(() => {
+        if (fingerprintCapture?.phase === "completed") {
+          fingerprintCapture = null;
+          updateFingerprintCaptureView();
+        }
+      }, 1400);
+    } else if ((learning.status === "failed" || learning.status === "cancelled") && fingerprintCapture.phase !== "failed") {
+      fingerprintCapture.phase = "failed";
+      fingerprintCapture.message = "Fingerprint was not captured";
+      fingerprintSeenKey = identity;
+    }
+    updateFingerprintCaptureView();
   }
 
   function ensureLockTabs() {
@@ -768,7 +1160,7 @@
         const modal = document.getElementById("deviceControlModal");
         if (!modal || modal.hidden || !modal.dataset.lockDevice) return;
         const view = button.dataset.controlTab;
-        if (view !== "control" && view !== "user") return;
+        if (!["control", "activity", "user"].includes(view)) return;
         if (lockPanelView === view) return;
         lockPanelView = view;
         modal.dataset.lockSignature = "";
@@ -784,8 +1176,10 @@
       .filter((item) => ["lock", "unlock", "alert"].includes(item.kind))
       .map((item) => `${item.time}|${item.kind}|${item.message}`)
       .join(";");
-    const users = (detail.users || []).map((user) => `${user.user_id}|${user.name}|${user.active}`).join(",");
-    return `${detail.id}|${lockPanelView}|${state}|${detail.online}|${detail.battery}|${users}|${events}`;
+    const users = (detail.users || []).map((user) => `${user.user_id}|${user.name}|${user.active}|${user.pin ? String(user.pin).length : 0}`).join(",");
+    const prints = (detail.fingerprints || []).map((item) => `${item.user_id}:${item.slot}`).join(",");
+    const learning = detail.fingerprint_learning || {};
+    return `${detail.id}|${lockPanelView}|${state}|${detail.online}|${detail.battery}|${users}|${prints}|${learning.status || ""}|${learning.user_id ?? ""}|${learning.steps_remaining ?? ""}|${events}`;
   }
 
   async function refreshLiveLockDetail(deviceId, nodeId) {
