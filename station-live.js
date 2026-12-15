@@ -662,6 +662,7 @@
   }
 
   let pendingLock = null;
+  let lockPanelView = "control";
   const lockDetailCache = new Map();
 
   function paintLiveLockControl(detail) {
@@ -669,10 +670,12 @@
     const content = document.getElementById("controlPanelContent");
     if (!modal || !content) return;
     const cached = lockDetailCache.get(detail.id);
-    if ((!Array.isArray(detail.log) || detail.log.length === 0) && cached?.log?.length) {
-      detail = { ...detail, log: cached.log };
+    if (cached) {
+      if ((!Array.isArray(detail.log) || detail.log.length === 0) && cached.log?.length) detail = { ...detail, log: cached.log };
+      if (!Array.isArray(detail.users) && Array.isArray(cached.users)) detail = { ...detail, users: cached.users };
+      if (!Array.isArray(detail.fingerprints) && Array.isArray(cached.fingerprints)) detail = { ...detail, fingerprints: cached.fingerprints };
     }
-    if (Array.isArray(detail.log) && detail.log.length) lockDetailCache.set(detail.id, detail);
+    if ((Array.isArray(detail.log) && detail.log.length) || Array.isArray(detail.users)) lockDetailCache.set(detail.id, detail);
     modal.dataset.lockDevice = detail.id;
     modal.dataset.lockNode = String(detail.node_id);
     modal.dataset.lockSignature = lockViewSignature(detail);
@@ -690,6 +693,13 @@
     if (badge) badge.textContent = detail.secure ? "Security S2" : "Z-Wave";
     if (status) {
       status.innerHTML = `<span class="${detail.online ? "control-online" : ""}"><i></i>${escapeHtml(detail.online ? "Online" : "Offline")}</span><span>${escapeHtml(lockStateLabel(detail.lock_state))}</span><span>${escapeHtml(battery)}</span><small>${escapeHtml(nodeLabel)} · ${escapeHtml(detail.transport || "Z-Wave")}</small>`;
+    }
+    document.querySelectorAll("#deviceControlModal [data-control-tab]").forEach((button) => {
+      button.classList.toggle("selected", button.dataset.controlTab === lockPanelView);
+    });
+    if (lockPanelView === "user") {
+      content.innerHTML = lockUserMarkup(detail);
+      return;
     }
     const operations = (detail.log || []).filter((item) => ["lock", "unlock", "alert"].includes(item.kind));
     const latestOperation = operations.find((item) => item.time);
@@ -736,13 +746,46 @@
     return "Lock state unavailable";
   }
 
+  function lockUserMarkup(detail) {
+    const users = Array.isArray(detail.users) ? detail.users : [];
+    const fingerprints = Array.isArray(detail.fingerprints) ? detail.fingerprints : [];
+    const rows = users.length
+      ? users.map((user) => {
+          const prints = fingerprints.filter((item) => item.user_id === user.user_id).length;
+          const meta = [prints ? (prints === 1 ? "Fingerprint" : `${prints} fingerprints`) : "", typeof user.type === "string" ? user.type : ""].filter(Boolean).join(" · ") || "Lock user";
+          const name = String(user.name || "").trim() || (user.user_id === 0 || user.user_id ? `User ${user.user_id}` : "User");
+          return `<div class="lock-user-row"><div><strong>${escapeHtml(name)}</strong><small>${escapeHtml(meta)}</small></div><b class="${user.active ? "" : "off"}">${user.active ? "Active" : "Inactive"}</b></div>`;
+        }).join("")
+      : `<div class="lock-user-empty">No users on this lock yet</div>`;
+    return `<section class="control-card lock-user-card"><div class="control-card-heading"><div><h3>Users</h3></div><span>${users.length}</span></div><div class="lock-user-list">${rows}</div></section>`;
+  }
+
+  function ensureLockTabs() {
+    if (ensureLockTabs.bound) return;
+    ensureLockTabs.bound = true;
+    document.querySelectorAll("#deviceControlModal [data-control-tab]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const modal = document.getElementById("deviceControlModal");
+        if (!modal || modal.hidden || !modal.dataset.lockDevice) return;
+        const view = button.dataset.controlTab;
+        if (view !== "control" && view !== "user") return;
+        if (lockPanelView === view) return;
+        lockPanelView = view;
+        modal.dataset.lockSignature = "";
+        const cached = lockDetailCache.get(modal.dataset.lockDevice);
+        if (cached) paintLiveLockControl(cached);
+      });
+    });
+  }
+
   function lockViewSignature(detail) {
     const state = lockPhase(detail);
     const events = (detail.log || [])
       .filter((item) => ["lock", "unlock", "alert"].includes(item.kind))
       .map((item) => `${item.time}|${item.kind}|${item.message}`)
       .join(";");
-    return `${detail.id}|${state}|${detail.online}|${detail.battery}|${events}`;
+    const users = (detail.users || []).map((user) => `${user.user_id}|${user.name}|${user.active}`).join(",");
+    return `${detail.id}|${lockPanelView}|${state}|${detail.online}|${detail.battery}|${users}|${events}`;
   }
 
   async function refreshLiveLockDetail(deviceId, nodeId) {
@@ -781,6 +824,8 @@
       return;
     }
     if (pendingLock && pendingLock.id !== detail.id) pendingLock = null;
+    lockPanelView = "control";
+    ensureLockTabs();
     openControlForDevice(detail.id);
     ensureLockPolling();
     refreshLiveLockDetail(detail.id, detail.node_id).catch((error) => console.error(error));
@@ -816,7 +861,11 @@
 
   window.renderStationDeviceControl = (deviceId) => {
     const detail = state.summary?.devices.find((item) => item.id === deviceId && item.kind === "zwave" && item.control_type === "lock");
-    if (!detail) return false;
+    if (!detail) {
+      const modal = document.getElementById("deviceControlModal");
+      if (modal) delete modal.dataset.lockDevice;
+      return false;
+    }
     paintLiveLockControl(detail);
     return true;
   };
