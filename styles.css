@@ -317,9 +317,13 @@ html { -webkit-tap-highlight-color: transparent; }
 .wizard-success p { margin: 0; color: var(--muted); font-size: 10px; line-height: 1.5; }
 .wizard-success.wizard-error { border-color: rgba(217,45,32,.2); background: #fff8f7; }
 .wizard-success.wizard-error > span { background: #fff0ee; color: var(--danger); }
-.pin-prompt .pin-field { width: min(250px,100%); margin-top: 3px; text-align: left; }
-.pin-prompt .pin-field input { text-align: center; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 18px; letter-spacing: .22em; }
-.pin-prompt > .button { margin-top: 3px; }
+.pin-prompt { min-height: 260px; background: linear-gradient(180deg,#fbfdff 0%,#f5f9fe 100%); }
+.pin-prompt .pairing-spinner { margin-bottom: 12px; }
+.pin-prompt .pin-field { width: min(290px,100%); margin-top: 4px; text-align: left; }
+.pin-prompt .pin-field input { height: 50px; padding: 0 14px 0 20px; text-align: center; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 24px; font-variant-numeric: tabular-nums; letter-spacing: .34em; }
+.pin-prompt .pin-field input:focus { border-color: var(--primary); box-shadow: 0 0 0 4px rgba(1,88,189,.1); }
+.pin-helper { display: block; margin-top: 6px; color: var(--muted); font-size: 9px; }
+.pin-prompt > .button { min-width: 150px; min-height: 40px; margin-top: 8px; }
 
 @media (max-width: 1180px) {
   .app-shell { display: block; }

@@ -1170,17 +1170,25 @@ function renderWizardJob(job) {
   }
   if (job.status === "pin_required") {
     $("#wizardTitle").textContent = "Enter the DSK code";
-    $("#wizardProfileStep").innerHTML = `<div class="pairing-progress-shell pin-prompt">
-      <div class="pairing-spinner"><b>Z</b></div>
-      <strong>This device uses Security S2</strong>
-      <p>Enter the five-digit DSK PIN printed on the device. DSK: <span class="mono">${escapeHtml(job.dsk || "Unavailable")}</span></p>
-      <label class="pair-field pin-field">DSK PIN
-        <input id="wizardDevicePin" inputmode="numeric" autocomplete="one-time-code" maxlength="5" pattern="[0-9]{5}" placeholder="00000" />
-      </label>
-      <button class="button button-primary" id="wizardSubmitPin" type="button">Continue</button>
-    </div>`;
-    $("#wizardSubmitPin")?.addEventListener("click", (event) => submitWizardPin(event.currentTarget));
-    $("#wizardDevicePin")?.focus();
+    // Polling continues while the controller waits for the PIN. Keep the
+    // existing input node so each status refresh cannot erase typed digits.
+    if (!$("#wizardDevicePin")) {
+      $("#wizardProfileStep").innerHTML = `<div class="pairing-progress-shell pin-prompt">
+        <div class="pairing-spinner"><b>Z</b></div>
+        <strong>This device uses Security S2</strong>
+        <p>Enter the five-digit PIN printed on the device label.</p>
+        <label class="pair-field pin-field" for="wizardDevicePin">DSK PIN
+          <input id="wizardDevicePin" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="5" pattern="[0-9]{5}" placeholder="00000" aria-describedby="wizardPinHint" />
+          <span class="pin-helper" id="wizardPinHint">Five digits required</span>
+        </label>
+        <button class="button button-primary" id="wizardSubmitPin" type="button">Continue</button>
+      </div>`;
+      $("#wizardSubmitPin")?.addEventListener("click", (event) => submitWizardPin(event.currentTarget));
+      $("#wizardDevicePin")?.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") $("#wizardSubmitPin")?.click();
+      });
+      $("#wizardDevicePin")?.focus();
+    }
     return;
   }
   const progressByStatus = {
