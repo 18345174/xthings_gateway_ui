@@ -693,10 +693,8 @@
     const title = document.getElementById("controlDeviceTitle");
     const subtitle = document.getElementById("controlDeviceSubtitle");
     const status = document.getElementById("controlStatusBar");
-    const badge = modal.querySelector(".control-profile-badge");
     if (title) title.textContent = detail.name || "Z-Wave lock";
     if (subtitle) subtitle.textContent = `${detail.area || "Unassigned"} · ${nodeLabel}`;
-    if (badge) badge.textContent = detail.secure ? "Security S2" : "Z-Wave";
     if (status) {
       status.innerHTML = `<span class="${detail.online ? "control-online" : ""}"><i></i>${escapeHtml(detail.online ? "Online" : "Offline")}</span><span>${escapeHtml(lockStateLabel(detail.lock_state))}</span><span>${escapeHtml(battery)}</span><small>${escapeHtml(nodeLabel)} · ${escapeHtml(detail.transport || "Z-Wave")}</small>`;
     }
