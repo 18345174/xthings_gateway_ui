@@ -386,8 +386,3 @@ html { -webkit-tap-highlight-color: transparent; }
   .overview-device-tile:hover, .quick-card:hover, .device-card:hover { transform: none; }
   .overview-slider input { height: 36px; }
 }
-
-
-#restartZwaveServer.is-loading { cursor: wait; opacity: .75; }
-#restartZwaveServer .restart-spinner { display: inline-block; animation: restart-spin .8s linear infinite; }
-@keyframes restart-spin { to { transform: rotate(360deg); } }

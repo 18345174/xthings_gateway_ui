@@ -5,11 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Xthings Station · Cloud control center</title>
     <link rel="stylesheet" href="./styles.css?v=20261208-station-pro-logo-2" />
-    <link rel="stylesheet" href="./station-live.css?v=20261214-valve" />
-    <script>
-      tailwind = { config: { corePlugins: { preflight: false }, important: "#devicePage", theme: { extend: { fontFamily: { sans: ["Inter", "PingFang SC", "Microsoft YaHei", "sans-serif"] }, boxShadow: { soft: "0 4px 20px -2px rgba(15, 23, 42, 0.05)", "glow-emerald": "0 0 25px rgba(16, 185, 129, 0.35)", "glow-amber": "0 0 25px rgba(245, 158, 11, 0.35)" } } } } };
-    </script>
-    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="./station-live.css?v=20261211-areas" />
+    <link rel="stylesheet" href="./dashboard.css?v=20261214-weather-fx" />
   </head>
   <body>
     <div class="app-shell" id="appShell">
@@ -33,6 +30,7 @@
         <nav class="side-nav" aria-label="Station navigation">
           <p class="nav-label">WORKSPACE</p>
           <button class="nav-item active" data-view="overview"><span class="nav-icon">⌂</span><span>Home</span></button>
+            <button class="nav-item" data-view="dashboard"><span class="nav-icon">▦</span><span>Dashboard</span></button>
           <button class="nav-item" data-view="activity"><span class="nav-icon">◴</span><span>Activity</span><b class="alert-count">7</b></button>
           <button class="nav-item" data-view="devices"><span class="nav-icon">◈</span><span>Devices</span><b>24</b></button>
           <button class="nav-item" data-view="automations"><span class="nav-icon">⌘</span><span>Automations</span><b>5</b></button>
@@ -66,6 +64,7 @@
           </div>
           <nav class="primary-nav" aria-label="Primary navigation">
             <button class="nav-item active" data-view="overview"><span class="nav-icon">⌂</span><span>Home</span></button>
+            <button class="nav-item" data-view="dashboard"><span class="nav-icon">▦</span><span>Dashboard</span></button>
             <button class="nav-item" data-view="activity"><span class="nav-icon">◴</span><span>Activity</span><b class="alert-count">7</b></button>
             <button class="nav-item" data-view="devices"><span class="nav-icon">◈</span><span>Devices</span><b>24</b></button>
             <button class="nav-item" data-view="automations"><span class="nav-icon">⌘</span><span>Automations</span><b>5</b></button>
@@ -76,13 +75,13 @@
               <span class="theme-orb" aria-hidden="true"><i></i></span>
               <span class="theme-trigger-copy"><small>Theme</small><strong id="activeThemeName">Living</strong></span>
             </button>
-            <button class="topbar-status" id="syncButton"><i></i><span>Synced just now</span></button>
             <button class="topbar-icon" aria-label="Notifications" id="notificationButton">♢<b>3</b></button>
-            <button class="user-menu" id="userMenu"><span class="user-avatar">PW</span><span><strong>Pingo Wu</strong><small>Owner</small></span><span class="chevron">⌄</span></button>
+            <button class="user-menu" id="userMenu" type="button" aria-label="Account"><span class="user-avatar">PW</span></button>
           </div>
         </header>
 
         <main class="content" id="content">
+          <section class="view" id="view-dashboard" aria-label="Dashboard"></section>
           <section class="view active" id="view-overview">
             <div class="page-heading heading-with-action home-page-heading">
               <div class="home-heading-copy"><h1>Home</h1></div>
@@ -211,9 +210,9 @@
           </section>
 
           <section class="view" id="view-devices">
-            <div class="page-heading heading-with-action"><div><p class="eyebrow">LOCAL INVENTORY</p><h1>Devices</h1></div><div class="heading-actions"><button class="button button-secondary" id="discoverDevices">＋ Discover devices</button><button class="button button-primary" data-action="Add device">＋ Add device</button></div></div>
+            <div class="page-heading heading-with-action"><div><p class="eyebrow">LOCAL INVENTORY</p><h1>Devices</h1></div><div class="heading-actions"><button class="button button-primary" data-action="Add device">＋ Add device</button></div></div>
             <div class="area-filter-row"><span class="filter-label">Areas</span><button class="area-pill active" data-area-filter="all">All areas <b>24</b></button><button class="area-pill" data-area-filter="Living Room">Living Room <b>4</b></button><button class="area-pill" data-area-filter="Main Entrance">Main Entrance <b>3</b></button><button class="area-pill" data-area-filter="Bedroom Wing">Bedroom Wing <b>4</b></button><button class="area-pill" data-area-filter="Back Garden">Back Garden <b>5</b></button><button class="area-pill" data-area-filter="Laundry">Laundry <b>3</b></button><button class="area-pill" data-area-filter="Unassigned">Unassigned <b>5</b></button><button class="button button-secondary area-manage-button" id="manageAreas">＋ Manage Areas</button></div>
-            <div class="filter-row device-view-row"><span class="filter-spacer"></span><div class="search-field search-field-collapsed" id="deviceSearchWrap"><button class="search-toggle" id="deviceSearchToggle" type="button" aria-label="Search devices">⌕</button><input id="deviceSearch" aria-label="Search devices" placeholder="Search devices, areas, or protocols" /></div><button class="view-toggle active">▦ Cards</button><button class="view-toggle">☷ List</button></div>
+            <div class="filter-row device-view-row"><span class="filter-spacer"></span><div class="search-field search-field-collapsed" id="deviceSearchWrap"><button class="search-toggle" id="deviceSearchToggle" type="button" aria-label="Search devices">⌕</button><input id="deviceSearch" aria-label="Search devices" placeholder="Search devices, areas, or protocols" /></div><button class="view-toggle active" type="button" data-device-layout="cards">▦ Cards</button><button class="view-toggle" type="button" data-device-layout="list">☷ List</button></div>
             <div class="device-grid" id="deviceGrid">
               <article class="device-card" data-device-id="living-room-ceiling" data-area="Living Room" data-protocol="Matter" data-search="living room ceiling lighting matter"><div class="device-card-top"><div class="device-thumb light-thumb">☼</div><span class="device-status online"><i></i> Online</span><button class="kebab">⋮</button></div><h3>Living room ceiling</h3><p>Living Room · Matter Ceiling Combo</p><div class="device-area"><span>Area</span><strong>Living Room</strong><button class="area-change" data-area-device="living-room-ceiling">Change</button></div><div class="device-tags"><span>Lighting</span><span>Matter</span></div><div class="device-card-footer"><div><strong>On</strong><small>Brightness 68%</small></div><div class="device-card-actions"><button class="mini-toggle on" data-device="Living room ceiling"><i></i></button><button class="control-panel-button" data-control-device="living-room-ceiling">Control panel</button></div></div></article>
               <article class="device-card" data-device-id="front-door-lock" data-area="Main Entrance" data-protocol="Matter" data-search="front door lock access control matter"><div class="device-card-top"><div class="device-thumb lock-thumb">⌂</div><span class="device-status online"><i></i> Online</span><button class="kebab">⋮</button></div><h3>Front door lock</h3><p>Main Entrance · RainMaker Matter Lock</p><div class="device-area"><span>Area</span><strong>Main Entrance</strong><button class="area-change" data-area-device="front-door-lock">Change</button></div><div class="device-tags"><span>Access control</span><span>Matter</span></div><div class="device-card-footer"><div><strong>Locked</strong><small>Battery 92%</small></div><div class="device-card-actions"><button class="mini-button" data-action="Unlock front door">Unlock</button><button class="control-panel-button" data-control-device="front-door-lock">Control panel</button></div></div></article>
@@ -223,8 +222,6 @@
               <article class="device-card" data-device-id="laundry-leak-sensor" data-area="Laundry" data-protocol="Z-Wave" data-search="laundry leak sensor zwave"><div class="device-card-top"><div class="device-thumb sensor-thumb">⌁</div><span class="device-status standby"><i></i> Standby</span><button class="kebab">⋮</button></div><h3>Laundry leak sensor</h3><p>Laundry · Z-Wave 700</p><div class="device-area"><span>Area</span><strong>Laundry</strong><button class="area-change" data-area-device="laundry-leak-sensor">Change</button></div><div class="device-tags"><span>Sensor</span><span>Z-Wave</span></div><div class="device-card-footer"><div><strong>Dry</strong><small>Battery 76%</small></div><div class="device-card-actions"><button class="mini-button" data-action="Test laundry leak sensor">Test</button><button class="control-panel-button" data-control-device="laundry-leak-sensor">Control panel</button></div></div></article>
             </div>
           </section>
-
-          <div class="view" id="devicePage"></div>
 
           <section class="view" id="view-automations">
             <div class="page-heading heading-with-action"><div><p class="eyebrow">LOCAL LOGIC</p><h1>Automations</h1></div><div class="heading-actions"><button class="button button-secondary" data-action="Import automation">⇩ Import</button><button class="button button-primary" data-action="Create automation">＋ Create automation</button></div></div>
@@ -249,7 +246,7 @@
 
           <section class="view" id="view-settings">
             <div class="page-heading"><div><p class="eyebrow">STATION ADMINISTRATION</p><h1>System settings</h1></div></div>
-            <div class="settings-layout"><div class="settings-nav panel"><button class="selected">Station identity</button><button>Cloud connection</button><button>Protocols & integrations</button><button>Storage & backups</button><button>Updates & diagnostics</button></div><div class="settings-content"><section class="settings-section"><div class="settings-section-heading"><div><h2>Station identity</h2></div><button class="button button-secondary" data-action="Edit station identity">Edit</button></div><div class="settings-fields"><div><span>Name</span><strong>Home Lab Station</strong></div><div><span>Station ID</span><strong class="mono">HLS-001</strong></div><div><span>Location</span><strong>Home Lab · Shenzhen</strong></div><div><span>Timezone</span><strong>Asia/Shanghai</strong></div></div></section><section class="settings-section"><div class="settings-section-heading"><div><h2>Cloud connection</h2></div><span class="setting-status waiting"><i></i> Not configured</span></div><div class="connection-card"><div class="connection-route"><div class="route-node"><span>☁</span><strong>Xthings Cloud</strong><small>Reverse proxy pending</small></div><div class="route-line"><i></i><span>LAN POC</span></div><div class="route-node"><span>×</span><strong>Home Lab Station</strong><small>this station</small></div></div><div class="connection-details"><div><span>Local API</span><strong>Online</strong></div><div><span>Transport</span><strong>LAN HTTP</strong></div><div><span>Access policy</span><strong>POC only</strong></div></div></div></section><section class="settings-section"><div class="settings-section-heading"><div><h2>Protocols & integrations</h2></div><button class="button button-secondary" data-action="Add integration">＋ Add</button></div><div class="integration-list"><div class="integration-row"><span class="integration-logo matter">M</span><div><strong>Matter fabric</strong><small>14 devices · Thread + Wi-Fi</small></div><span class="integration-status">Connected</span><button class="text-button">Manage</button></div><div class="integration-row"><span class="integration-logo zwave">Z</span><div><strong>Z-Wave JS</strong><small>6 devices · USB controller</small></div><span class="integration-status">Connected</span><button class="text-button">Manage</button></div><div class="integration-row"><span class="integration-logo ip">IP</span><div><strong>IP cameras</strong><small>4 streams · ONVIF / RTSP</small></div><span class="integration-status">Connected</span><button class="text-button">Manage</button></div></div></section><section class="settings-section"><div class="settings-section-heading"><div><h2>Service maintenance</h2><p>Restart the Z-Wave JS service without changing paired devices or network settings.</p></div><button id="restartZwaveServer" class="button button-secondary" type="button"><span aria-hidden="true">↻</span> <span>Restart Z-Wave JS</span></button></div></section></div></div>
+            <div class="settings-layout"><div class="settings-nav panel"><button class="selected">Station identity</button><button>Cloud connection</button><button>Protocols & integrations</button><button>Storage & backups</button><button>Updates & diagnostics</button></div><div class="settings-content"><section class="settings-section"><div class="settings-section-heading"><div><h2>Station identity</h2></div><button class="button button-secondary" data-action="Edit station identity">Edit</button></div><div class="settings-fields"><div><span>Name</span><strong>Home Lab Station</strong></div><div><span>Station ID</span><strong class="mono">HLS-001</strong></div><div><span>Location</span><strong>Home Lab · Shenzhen</strong></div><div><span>Timezone</span><strong>Asia/Shanghai</strong></div></div></section><section class="settings-section"><div class="settings-section-heading"><div><h2>Cloud connection</h2></div><span class="setting-status waiting"><i></i> Not configured</span></div><div class="connection-card"><div class="connection-route"><div class="route-node"><span>☁</span><strong>Xthings Cloud</strong><small>Reverse proxy pending</small></div><div class="route-line"><i></i><span>LAN POC</span></div><div class="route-node"><span>×</span><strong>Home Lab Station</strong><small>10.10.10.251:4180</small></div></div><div class="connection-details"><div><span>Local API</span><strong>Online</strong></div><div><span>Transport</span><strong>LAN HTTP</strong></div><div><span>Access policy</span><strong>POC only</strong></div></div></div></section><section class="settings-section"><div class="settings-section-heading"><div><h2>Protocols & integrations</h2></div><button class="button button-secondary" data-action="Add integration">＋ Add</button></div><div class="integration-list"><div class="integration-row"><span class="integration-logo matter">M</span><div><strong>Matter fabric</strong><small>14 devices · Thread + Wi-Fi</small></div><span class="integration-status">Connected</span><button class="text-button">Manage</button></div><div class="integration-row"><span class="integration-logo zwave">Z</span><div><strong>Z-Wave JS</strong><small>6 devices · USB controller</small></div><span class="integration-status">Connected</span><button class="text-button">Manage</button></div><div class="integration-row"><span class="integration-logo ip">IP</span><div><strong>IP cameras</strong><small>4 streams · ONVIF / RTSP</small></div><span class="integration-status">Connected</span><button class="text-button">Manage</button></div></div></section></div></div>
           </section>
 
           <section class="view" id="view-account">
@@ -263,6 +260,7 @@
 
     <nav class="mobile-dock" aria-label="Mobile navigation">
       <button class="nav-item active" data-view="overview"><span class="nav-icon">⌂</span><span>Home</span></button>
+            <button class="nav-item" data-view="dashboard"><span class="nav-icon">▦</span><span>Dashboard</span></button>
       <button class="nav-item" data-view="activity"><span class="nav-icon">◴</span><span>Activity</span><b class="alert-count">7</b></button>
       <button class="nav-item" data-view="devices"><span class="nav-icon">◈</span><span>Devices</span><b>24</b></button>
       <button class="nav-item" data-view="live"><span class="nav-icon">◉</span><span>Cameras</span></button>
@@ -278,14 +276,14 @@
           <span class="risk-event-modal-icon" id="riskEventModalIcon" aria-hidden="true">◉</span>
           <div>
             <div class="risk-event-modal-labels"><span class="eyebrow">RISK EVENT</span><span class="risk-event-modal-severity" id="riskEventModalSeverity">High risk</span></div>
-            <h2 id="riskEventModalTitle">Risk event</h2>
+            <h2 id="riskEventModalTitle" hidden>Risk event</h2>
             <p id="riskEventModalMeta"></p>
           </div>
         </header>
         <div class="risk-event-modal-content">
           <div class="risk-event-modal-media" id="riskEventModalMedia" hidden></div>
           <section class="risk-event-modal-ai" id="riskEventModalAI" hidden></section>
-          <p class="risk-event-modal-summary" id="riskEventModalSummary"></p>
+          <p class="risk-event-modal-summary" id="riskEventModalSummary" hidden></p>
           <dl class="risk-event-facts" id="riskEventModalFacts"></dl>
           <section class="risk-event-recommendation">
             <span>Recommended next step</span>
@@ -298,6 +296,7 @@
         </footer>
       </div>
     </div>
+    <div class="modal-backdrop" id="areasModal" hidden><div class="area-modal areas-manager"><button class="modal-close" data-close-modal>×</button><p class="eyebrow">DEVICE ORGANIZATION</p><h2>Manage areas</h2><p class="area-manager-note">New areas appear in the device filter and the area picker. Removing an area moves its devices to Unassigned.</p><div id="areaManagerList"></div><form class="area-manager-add" id="addAreaForm"><input id="newAreaName" maxlength="80" placeholder="New area" /><button class="button button-primary" type="submit">Add</button></form></div></div>
     <div class="modal-backdrop" id="areaModal" hidden><div class="area-modal"><button class="modal-close" data-close-modal>×</button><p class="eyebrow">DEVICE ORGANIZATION</p><h2>Assign an Area</h2><div class="area-assignment-device"><span class="device-thumb lock-thumb">◈</span><div><strong id="areaDeviceName">Device</strong><small>Area membership applies to filters and automations.</small></div></div><label class="modal-field">Area<select id="areaSelect"><option>Living Room</option><option>Main Entrance</option><option>Bedroom Wing</option><option>Back Garden</option><option>Laundry</option><option>Unassigned</option></select></label><div class="modal-actions"><button class="button button-secondary" data-close-modal>Cancel</button><button class="button button-primary" id="saveAreaAssignment">Save area</button></div></div></div>
     <div class="modal-backdrop" id="deviceControlModal" hidden><div class="device-control-modal"><button class="modal-close" data-close-modal>×</button><div class="device-control-header"><div><p class="eyebrow">DEVICE CONTROL</p><h2 id="controlDeviceTitle">Device</h2><p id="controlDeviceSubtitle">Area · Capability profile</p></div><span class="control-profile-badge">Unified profile</span></div><div class="control-status-bar" id="controlStatusBar"></div><div class="control-tabs"><button class="selected" data-control-tab="control">Control</button><button data-control-tab="activity">Activity</button><button data-control-tab="automation">Automation</button><button data-control-tab="info">Device info</button></div><div id="controlPanelContent"></div></div></div>
     <div class="modal-backdrop" id="dashboardPickerModal" hidden><div class="dashboard-picker-modal"><button class="modal-close" data-close-modal>×</button><p class="eyebrow">OVERVIEW DASHBOARD</p><h2>Add a device control</h2><div class="dashboard-device-list">
@@ -359,14 +358,12 @@
     </div>
     <div class="modal-backdrop" id="addDeviceModal" hidden><div class="add-device-modal">
       <button class="modal-close" data-close-modal>×</button>
-      <div class="device-wizard-header"><div><p class="eyebrow">ADD TO HOME LAB STATION</p><h2 id="wizardTitle">Add a device</h2></div><span class="control-profile-badge">Local device setup</span></div>
-      <div class="wizard-progress" id="wizardProgress"><div class="active"><span>1</span><strong>Device</strong></div><i></i><div><span>2</span><strong>Connect</strong></div><i></i><div><span>3</span><strong>Profile</strong></div></div>
+      <div class="device-wizard-header"><div><h2 id="wizardTitle">Add a device</h2></div></div>
       <div class="wizard-step active" data-wizard-step="1">
         <div class="protocol-choice-grid">
-          <button class="protocol-choice" type="button" data-add-protocol="Matter"><span class="protocol-mark matter">M</span><span><strong>Matter device</strong><small>Thread, Wi-Fi or Ethernet device</small></span><b>Scan QR or enter setup code</b></button>
-          <button class="protocol-choice" type="button" data-add-protocol="Z-Wave"><span class="protocol-mark zwave">Z</span><span><strong>Z-Wave device</strong><small>Z-Wave Plus or Long Range device</small></span><b>Use SmartStart or start inclusion</b></button>
+          <button class="protocol-choice" type="button" data-add-protocol="Matter"><span class="protocol-mark matter"><img src="./matter-logo.png?v=20261211" alt="" /></span><span><strong>Matter device</strong><small>Thread, Wi-Fi or Ethernet device</small></span><b>Scan QR or enter setup code</b></button>
+          <button class="protocol-choice" type="button" data-add-protocol="Z-Wave"><span class="protocol-mark zwave"><img src="./zwave-logo.png?v=20261211" alt="" /></span><span><strong>Z-Wave device</strong><small>Z-Wave Plus or Long Range device</small></span><b>Use SmartStart or start inclusion</b></button>
         </div>
-        <div class="wizard-note"><span>i</span><p>Choose how this device joins your home. Station will guide you through its native setup and create one unified device profile.</p></div>
       </div>
       <div class="wizard-step" data-wizard-step="2" id="wizardPairStep"></div>
       <div class="wizard-step" data-wizard-step="3" id="wizardProfileStep"></div>
@@ -375,7 +372,9 @@
     <div class="modal-backdrop" id="authModal" hidden><div class="auth-modal"><button class="modal-close" data-close-modal>×</button><div class="auth-brand"><span>×</span><strong>Xthings account</strong></div><div class="auth-tabs"><button class="selected" data-auth-tab="login">Sign in</button><button data-auth-tab="register">Create account</button></div><div class="auth-panel" data-auth-panel="login"><p class="auth-kicker">WELCOME BACK</p><h2>Sign in to Xthings Cloud</h2><label>Email<input type="email" value="p@redcube.one" /></label><label>Password<input type="password" value="password" /></label><div class="auth-options"><label class="check-line"><input type="checkbox" checked /> Remember me</label><button class="text-button">Forgot password?</button></div><button class="button button-primary button-block" data-action="Sign in">Sign in</button><div class="divider"><span>or continue with</span></div><div class="social-row"><button>Google</button><button>Apple</button></div></div><div class="auth-panel" data-auth-panel="register" hidden><p class="auth-kicker">NEW TO XTHINGS</p><h2>Create your account</h2><label>Full name<input type="text" placeholder="Your name" /></label><label>Email<input type="email" placeholder="you@example.com" /></label><label>Password<input type="password" placeholder="At least 8 characters" /></label><label class="check-line"><input type="checkbox" checked /> I agree to the Xthings terms</label><button class="button button-primary button-block" data-action="Create account">Create account</button></div><p class="auth-footer">By continuing, you agree to keep your Station access secure.</p></div></div>
     <div class="modal-backdrop" id="helpModal" hidden><div class="help-modal"><button class="modal-close" data-close-modal>×</button><span class="help-icon">?</span><h2>Station guide</h2><div class="help-steps"><div><b>1</b><span>Pair devices on Station</span></div><div><b>2</b><span>Build automations that run locally</span></div><div><b>3</b><span>Operate and review from Cloud</span></div></div><button class="button button-primary button-block" data-close-modal>Got it</button></div></div>
     <script src="./vendor/hls.min.js"></script>
-    <script src="./app.js?v=20261213-control-logline"></script>
-    <script src="./station-live.js?v=20261214-valve"></script>
+    <script src="./device-catalog.js?v=20261211-device-icons"></script>
+    <script src="./app.js?v=20261214-dashboard"></script>
+    <script src="./station-live.js?v=20261211-areas"></script>
+    <script src="./dashboard.js?v=20261214-weather-fx2"></script>
   </body>
 </html>

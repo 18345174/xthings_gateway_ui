@@ -24,6 +24,7 @@ const state = {
 
 const viewLabels = {
   overview: "Home",
+  dashboard: "Dashboard",
   activity: "Activity",
   devices: "Devices",
   automations: "Automations",
@@ -31,7 +32,6 @@ const viewLabels = {
   playback: "Playback",
   settings: "System settings",
   account: "Account & access",
-  device: "Device",
 };
 
 const themePresets = {
@@ -265,7 +265,6 @@ function riskCardMarkup(event) {
       </span>
       ${evidence}
       <span class="risk-event-card-device"><span aria-hidden="true">${escapeHtml(event.icon)}</span><strong>${escapeHtml(media.deviceName)}</strong></span>
-      <strong class="risk-event-card-title">${escapeHtml(event.title)}</strong>
       ${analysis}
       <span class="risk-event-card-foot"><span>${escapeHtml(event.age)}</span><span>View ↗</span></span>
     </button>`;
@@ -275,9 +274,8 @@ function renderRiskEventRail(serviceEvents = []) {
   serviceEvents.forEach((event) => {
     if (event?.id) riskEventStore[event.id] = event;
   });
-  const serviceIds = serviceEvents.map((event) => event.id).filter(Boolean);
-  const events = [...serviceEvents, ...riskEventCatalog.filter((event) => !serviceIds.includes(event.id))]
-    .sort((a, b) => (a.minutesAgo ?? 0) - (b.minutesAgo ?? 0));
+  const events = [...serviceEvents]
+    .sort((a, b) => (a.railOrder ?? 1000 + (a.minutesAgo ?? 0)) - (b.railOrder ?? 1000 + (b.minutesAgo ?? 0)));
   const rail = $("#riskEventRail");
   if (rail) rail.innerHTML = events.map(riskCardMarkup).join("");
   rail?.querySelectorAll("[data-risk-snapshot]").forEach((image) => {
@@ -585,18 +583,13 @@ function bindThemeSystem() {
   });
 }
 
-function showView(view, options = {}) {
+function showView(view) {
   if (!viewLabels[view]) return;
   state.view = view;
-  if (options.persist !== false) {
-    const hash = view === "device" ? "#device" : `#${view}`;
-    if (window.location.hash !== hash) window.history.replaceState(null, "", hash);
-  }
-  const navView = view === "device" ? "devices" : view;
-  $$(".view").forEach((section) => section.classList.toggle("active", section.id === `view-${view}` || (view === "device" && section.id === "devicePage")));
-  $$(".nav-item").forEach((button) => button.classList.toggle("active", button.dataset.view === navView));
+  $$(".view").forEach((section) => section.classList.toggle("active", section.id === `view-${view}`));
+  $$(".nav-item").forEach((button) => button.classList.toggle("active", button.dataset.view === view));
   $("#breadcrumbLabel").textContent = viewLabels[view];
-  document.body.classList.toggle("device-open", view === "device");
+  if (location.hash !== `#${view}`) history.replaceState(null, "", `#${view}`);
   closeTabletNav();
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
@@ -610,6 +603,7 @@ function filterDevices() {
     card.classList.toggle("hidden", !(matchesProtocol && matchesArea && matchesSearch));
   });
 }
+window.filterStationDevices = filterDevices;
 
 const controlProfiles = {
   "living-room-ceiling": { name: "Living room ceiling", subtitle: "Living Room · Matter Ceiling Combo", status: "Online", state: "On", power: "68% brightness", primary: "Lighting" },
@@ -621,6 +615,7 @@ const controlProfiles = {
 };
 
 function renderControlPanel(deviceId) {
+  if (window.renderStationDeviceControl?.(deviceId)) return;
   const profile = controlProfiles[deviceId] || controlProfiles["living-room-ceiling"];
   $("#controlDeviceTitle").textContent = profile.name;
   $("#controlDeviceSubtitle").textContent = profile.subtitle;
@@ -638,12 +633,87 @@ function renderControlPanel(deviceId) {
   $$(".control-apply, .control-button-grid button", $("#controlPanelContent")).forEach((button) => button.addEventListener("click", () => showToast(`${profile.name} · ${button.textContent.trim()} sent to Station`)));
 }
 
+function areaChoices() {
+  return window.stationAreaNames?.length ? window.stationAreaNames : ["Living Room", "Main Entrance", "Bedroom Wing", "Back Garden", "Laundry", "Unassigned"];
+}
+
+function escapeArea(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" })[character]);
+}
+
+function fillAreaSelects(areas = areaChoices()) {
+  document.querySelectorAll("#areaSelect, #wizardArea").forEach((select) => {
+    const current = select.value;
+    select.innerHTML = areas.map((area) => `<option>${escapeArea(area)}</option>`).join("");
+    if (areas.includes(current)) select.value = current;
+  });
+}
+
+function renderAreaManager() {
+  const list = $("#areaManagerList");
+  if (!list) return;
+  list.innerHTML = areaChoices().map((area) => {
+    const locked = area === "Unassigned";
+    return `<div class="area-manager-row"><input value="${escapeArea(area)}" data-area-name="${escapeArea(area)}" maxlength="80" ${locked ? "disabled" : ""} /><button class="button button-secondary" type="button" data-rename-area="${escapeArea(area)}" ${locked ? "disabled" : ""}>Save</button><button class="text-button" type="button" data-delete-area="${escapeArea(area)}" ${locked ? "disabled" : ""}>Remove</button></div>`;
+  }).join("");
+}
+
+function renderStationAreas(areas) {
+  const names = Array.isArray(areas) && areas.length ? areas : areaChoices();
+  window.stationAreaNames = names;
+  const row = document.querySelector("#view-devices .area-filter-row");
+  const manage = $("#manageAreas");
+  if (row && manage) {
+    if (!names.includes(state.areaFilter) && state.areaFilter !== "all") state.areaFilter = "all";
+    row.querySelectorAll(".area-pill").forEach((button) => button.remove());
+    ["all", ...names].forEach((area) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = `area-pill${(area === "all" ? state.areaFilter === "all" : state.areaFilter === area) ? " active" : ""}`;
+      button.dataset.areaFilter = area;
+      button.innerHTML = `${area === "all" ? "All areas" : escapeArea(area)} <b>0</b>`;
+      row.insertBefore(button, manage);
+    });
+  }
+  fillAreaSelects(names);
+  if ($("#areasModal") && !$("#areasModal").hidden) renderAreaManager();
+}
+window.renderStationAreas = renderStationAreas;
+
+async function retargetCatalogAreas(from, to) {
+  const jobs = (window.stationDeviceCatalog || []).filter((device) => device.area === from).map((device) => {
+    device.area = to;
+    return stationApi(`/api/station/devices/${encodeURIComponent(device.id)}/area`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ area: to, name: device.name }),
+    });
+  });
+  if (jobs.length) {
+    await Promise.all(jobs);
+    window.dispatchEvent(new CustomEvent("station:refresh"));
+  }
+}
+
+async function mutateAreas(path, body) {
+  const result = await stationApi(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  renderStationAreas(result.areas);
+  window.dispatchEvent(new CustomEvent("station:refresh"));
+  return result;
+}
+
 function bindDeviceAreas() {
-  $$(".area-pill").forEach((button) => button.addEventListener("click", () => {
+  document.querySelector("#view-devices .area-filter-row")?.addEventListener("click", (event) => {
+    const button = event.target.closest(".area-pill");
+    if (!button) return;
     state.areaFilter = button.dataset.areaFilter;
     $$(".area-pill").forEach((pill) => pill.classList.toggle("active", pill === button));
     filterDevices();
-  }));
+  });
   document.addEventListener("click", (event) => {
     const areaButton = event.target.closest(".area-change");
     if (areaButton) {
@@ -661,22 +731,59 @@ function bindDeviceAreas() {
       openModal("#deviceControlModal");
     }
   });
-  $("#manageAreas")?.addEventListener("click", () => showToast("Area manager ready · choose Change on a device to assign it"));
-  $("#saveAreaAssignment")?.addEventListener("click", () => {
-    const card = $(`[data-device-id="${state.selectedAreaDevice}"]`);
-    if (!card) return closeModal($("#areaModal"));
+  $("#manageAreas")?.addEventListener("click", () => {
+    renderAreaManager();
+    openModal("#areasModal");
+  });
+  $("#addAreaForm")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const input = $("#newAreaName");
+    try {
+      await mutateAreas("/api/station/areas", { name: input.value });
+      input.value = "";
+      showToast("Area added");
+    } catch (error) {
+      showToast(error.message || "Area was not added");
+    }
+  });
+  $("#areaManagerList")?.addEventListener("click", async (event) => {
+    const rename = event.target.closest("[data-rename-area]");
+    const remove = event.target.closest("[data-delete-area]");
+    try {
+      if (rename) {
+        const row = rename.closest(".area-manager-row");
+        const next = row?.querySelector("input")?.value || "";
+        const previous = rename.dataset.renameArea;
+        await mutateAreas("/api/station/areas/rename", { from: previous, to: next });
+        await retargetCatalogAreas(previous, next.trim());
+        showToast("Area renamed");
+      }
+      if (remove) {
+        const previous = remove.dataset.deleteArea;
+        await mutateAreas("/api/station/areas/delete", { name: previous });
+        await retargetCatalogAreas(previous, "Unassigned");
+        showToast("Area removed");
+      }
+    } catch (error) {
+      showToast(error.message || "Area was not saved");
+    }
+  });
+  $("#saveAreaAssignment")?.addEventListener("click", async () => {
+    const deviceId = state.selectedAreaDevice;
     const area = $("#areaSelect").value;
-    card.dataset.area = area;
-    const areaName = card.querySelector(".device-area strong");
-    if (areaName) areaName.textContent = area;
-    const subtitle = card.querySelector(".device-card > p");
-    if (subtitle) subtitle.textContent = `${area} · ${subtitle.textContent.split(" · ").slice(1).join(" · ")}`;
-    const baseSearch = card.dataset.baseSearch || card.dataset.search;
-    card.dataset.baseSearch = baseSearch;
-    card.dataset.search = `${baseSearch} ${area.toLowerCase()}`;
-    closeModal($("#areaModal"));
-    filterDevices();
-    showToast(`${card.querySelector("h3")?.textContent || "Device"} moved to ${area}`);
+    if (!deviceId) return closeModal($("#areaModal"));
+    try {
+      await stationApi(`/api/station/devices/${encodeURIComponent(deviceId)}/area`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ area }),
+      });
+      closeModal($("#areaModal"));
+      window.dispatchEvent(new CustomEvent("station:refresh"));
+      showToast(`Moved to ${area}`);
+    } catch (error) {
+      showToast(error.message || "Area was not saved");
+    }
   });
 }
 
@@ -859,7 +966,7 @@ function openDeviceWizard() {
 }
 
 function protocolPairMarkup(protocol) {
-  const areaOptions = ["Living Room", "Main Entrance", "Bedroom Wing", "Back Garden", "Laundry", "Unassigned"].map((area) => `<option>${area}</option>`).join("");
+  const areaOptions = areaChoices().map((area) => `<option>${escapeArea(area)}</option>`).join("");
   const deviceTypes = ["Light", "Lock", "Thermostat", "Sensor"].map((type) => `<option>${type}</option>`).join("");
   if (protocol === "Matter") {
     return `<div class="pair-workspace">
@@ -1012,9 +1119,19 @@ async function renderWizardExclusionPairing() {
 }
 
 function renderWizardJobError(message, operation = state.wizardJob?.operation) {
-  $("#wizardTitle").textContent = operation === "exclusion" ? "Exclusion needs attention" : "Inclusion needs attention";
+  const offline = /connection refused|errno 111|failed to connect|controller is not connected/i.test(message || "");
+  const matter = state.wizardProtocol === "Matter";
+  const title = offline
+    ? (matter ? "Matter controller is not connected" : "Z-Wave controller is not connected")
+    : operation === "exclusion" ? "Exclusion needs attention" : "Inclusion needs attention";
+  const detail = offline
+    ? (matter
+      ? "The Matter controller is not running. Start it, then enter the pairing code again."
+      : "No Z-Wave USB stick is detected, and Z-Wave JS is not running. Plug in the controller, then search again.")
+    : message;
+  $("#wizardTitle").textContent = title;
   $("#wizardProfileStep").innerHTML = `<div class="wizard-success wizard-error">
-    <span>!</span><strong>The device was not added</strong><p>${escapeHtml(message)}</p>
+    <span>!</span><strong>${escapeHtml(title)}</strong><p>${escapeHtml(detail)}</p>
   </div>`;
   $("#wizardBack").disabled = false;
   $("#wizardBack").textContent = "Back";
@@ -1052,23 +1169,18 @@ function renderWizardJob(job) {
     return;
   }
   if (job.status === "pin_required") {
-    const dsk = job.dsk || "Unavailable";
-    const existing = $("#wizardDevicePin");
-    if (existing && existing.dataset.dsk === dsk) return;
-    const typed = existing?.value || "";
-    $("#wizardTitle").textContent = "Confirm Security S2";
+    $("#wizardTitle").textContent = "Enter the DSK code";
     $("#wizardProfileStep").innerHTML = `<div class="pairing-progress-shell pin-prompt">
       <div class="pairing-spinner"><b>Z</b></div>
-      <strong>Enter the PIN shown on the device</strong>
-      <p>Device DSK fragment: <span class="mono">${escapeHtml(dsk)}</span></p>
-      <label class="pair-field pin-field">Five-digit device PIN
-        <input id="wizardDevicePin" data-dsk="${escapeHtml(dsk)}" inputmode="numeric" autocomplete="one-time-code" maxlength="5" pattern="[0-9]{5}" placeholder="00000" value="${escapeHtml(typed)}" />
+      <strong>This device uses Security S2</strong>
+      <p>Enter the five-digit DSK PIN printed on the device. DSK: <span class="mono">${escapeHtml(job.dsk || "Unavailable")}</span></p>
+      <label class="pair-field pin-field">DSK PIN
+        <input id="wizardDevicePin" inputmode="numeric" autocomplete="one-time-code" maxlength="5" pattern="[0-9]{5}" placeholder="00000" />
       </label>
-      <button class="button button-primary" id="wizardSubmitPin" type="button">Verify PIN</button>
+      <button class="button button-primary" id="wizardSubmitPin" type="button">Continue</button>
     </div>`;
     $("#wizardSubmitPin")?.addEventListener("click", (event) => submitWizardPin(event.currentTarget));
-    const pinInput = $("#wizardDevicePin");
-    if (pinInput && !typed) pinInput.focus();
+    $("#wizardDevicePin")?.focus();
     return;
   }
   const progressByStatus = {
@@ -1079,20 +1191,21 @@ function renderWizardJob(job) {
     finalizing: 94,
     cancelling: 25,
   };
+  const searching = job.status === "listening" || job.status === "starting";
   const title = job.status === "interviewing"
     ? "Reading device capabilities"
     : job.status === "finalizing"
-      ? "Saving the control profile"
-      : job.pairing_mode === "smart_start"
-        ? "Waiting for SmartStart device"
-        : "Listening for the device";
-  $("#wizardTitle").textContent = job.pairing_mode === "smart_start"
-    ? "Z-Wave SmartStart"
-    : "Z-Wave device setup";
+      ? "Finishing setup"
+      : job.status === "device_found"
+        ? "Device found"
+        : "Searching for a device";
+  $("#wizardTitle").textContent = searching ? "Searching for a device" : "Adding the Z-Wave device";
   $("#wizardProfileStep").innerHTML = wizardProgressMarkup(
     progressByStatus[job.status] || 25,
     title,
-    job.message || "Keep the device awake and complete its inclusion procedure",
+    searching
+      ? "Put the device into inclusion mode. Station is listening."
+      : (job.message || "Keep the device awake until setup finishes."),
   );
 }
 
@@ -1154,20 +1267,119 @@ async function pollWizardJob() {
 function renderWizardProfileReady(job) {
   clearTimeout(state.wizardPollTimer);
   state.wizardPollTimer = null;
-  const capabilities = job.capabilities?.length ? job.capabilities : ["Paired node", "Live state", "Network availability"];
   state.wizardProfileReady = true;
   state.wizardPairing = false;
-  $("#wizardTitle").textContent = "Control profile ready";
+  const preset = job.name && job.name !== "New Z-Wave device" ? job.name : "";
+  $("#wizardTitle").textContent = "Name this device";
   $("#wizardProfileStep").innerHTML = `<div class="profile-ready">
-    <div class="wizard-success"><span>✓</span><strong>${escapeHtml(job.name)} was added</strong><p>Z-Wave interview completed. Node ${escapeHtml(String(job.node_id || "").padStart(3, "0"))} is saved in ${escapeHtml(job.area)}.</p></div>
-    <h3>Unified control profile</h3>
-    <div class="profile-capabilities">${capabilities.map((capability) => `<span>${escapeHtml(capability)}</span>`).join("")}</div>
-    <div class="profile-route"><div><span>DEVICE TYPE</span><strong>Z-Wave</strong></div><i>→</i><div><span>CAPABILITY</span><strong>${escapeHtml(job.device_class || "Paired node")}</strong></div><i>→</i><div><span>CONTROL</span><strong>Unified tile</strong></div></div>
+    <div class="wizard-success"><span>✓</span><strong>Device added</strong><p>${state.wizardProtocol === "Matter" ? "Matter device is ready to name" : `Node ${escapeHtml(String(job.node_id || "").padStart(3, "0"))}${job.device_class ? ` · ${escapeHtml(job.device_class)}` : ""}`}</p></div>
+    <label class="pair-field">Device name<input id="wizardDeviceName" maxlength="80" value="${escapeHtml(preset)}" placeholder="Enter a device name" /></label>
   </div>`;
   $("#wizardBack").disabled = false;
+  $("#wizardBack").textContent = "Close";
   $("#wizardNext").disabled = false;
-  $("#wizardNext").textContent = "Finish setup";
-  $$("#wizardProgress > div").forEach((item) => item.classList.add("active"));
+  $("#wizardNext").textContent = "Done";
+  $("#wizardDeviceName")?.focus();
+}
+
+function renderMatterCodeStep() {
+  state.wizardProtocol = "Matter";
+  $("#wizardPairStep").innerHTML = `<div class="pair-fields">
+    <label class="pair-field">Manual pairing code
+      <input id="wizardPairingCode" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="3497-016-227" />
+    </label>
+  </div>`;
+  $("#wizardTitle").textContent = "Add a Matter device";
+  setWizardStep(2);
+  $("#wizardBack").textContent = "Cancel";
+  $("#wizardBack").disabled = false;
+  $("#wizardNext").textContent = "Add device";
+  $("#wizardNext").disabled = false;
+  $("#wizardPairingCode")?.focus();
+}
+
+async function startMatterCommission() {
+  const code = ($("#wizardPairingCode")?.value || "").replace(/\D/g, "");
+  if (!/^\d{11}$/.test(code)) {
+    showToast("Enter the 11-digit manual pairing code");
+    return;
+  }
+  state.wizardPairing = true;
+  state.wizardProfileReady = false;
+  setWizardStep(3);
+  $("#wizardTitle").textContent = "Searching for a device";
+  $("#wizardBack").disabled = false;
+  $("#wizardBack").textContent = "Cancel";
+  $("#wizardNext").disabled = true;
+  $("#wizardNext").textContent = "Searching…";
+  $("#wizardProfileStep").innerHTML = wizardProgressMarkup(24, "Adding the Matter device", "Keep the device powered on while Station commissions it.");
+  try {
+    const job = await stationApi("/api/station/matter/commission", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code }),
+    });
+    state.wizardJob = job;
+    state.wizardJobId = job.id || null;
+    if (job.status === "completed") renderWizardProfileReady(job);
+    else renderWizardJobError(job.error || job.message || "The device was not added");
+  } catch (error) {
+    renderWizardJobError(error.message);
+  }
+}
+
+async function startZwaveSearch() {
+  state.wizardProtocol = "Z-Wave";
+  state.wizardPairingMode = "classic";
+  state.wizardPairing = true;
+  state.wizardProfileReady = false;
+  setWizardStep(3);
+  $("#wizardTitle").textContent = "Searching for a device";
+  $("#wizardBack").disabled = false;
+  $("#wizardBack").textContent = "Cancel";
+  $("#wizardNext").disabled = true;
+  $("#wizardNext").textContent = "Searching…";
+  $("#wizardProfileStep").innerHTML = wizardProgressMarkup(16, "Searching for a Z-Wave device", "Put the device into inclusion mode. Station is listening.");
+  try {
+    const job = await stationApi("/api/station/zwave/inclusion/start", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "New Z-Wave device", area: "Unassigned", security_mode: "s2", pairing_mode: "classic", qr_code: "" }),
+    });
+    state.wizardJobId = job.id;
+    state.wizardJobStatus = job.status;
+    state.wizardJob = job;
+    renderWizardJob(job);
+    pollWizardJob();
+  } catch (error) {
+    renderWizardJobError(error.message);
+  }
+}
+
+async function saveWizardDeviceName() {
+  const name = $("#wizardDeviceName")?.value.trim() || "";
+  const nodeId = state.wizardJob?.node_id;
+  if (!name) {
+    showToast("Enter a device name");
+    return;
+  }
+  $("#wizardNext").disabled = true;
+  try {
+    if (nodeId) {
+      await stationApi(`/api/station/zwave/nodes/${encodeURIComponent(nodeId)}/name`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+    }
+    if (state.wizardJob) state.wizardJob.name = name;
+    closeModal($("#addDeviceModal"));
+    window.dispatchEvent(new CustomEvent("station:refresh"));
+    showToast(`${name} added`);
+  } catch (error) {
+    $("#wizardNext").disabled = false;
+    showToast(error.message || "The name was not saved");
+  }
 }
 
 function finishDeviceWizard() {
@@ -1187,10 +1399,30 @@ function bindDeviceWizard() {
   $$("[data-add-protocol]").forEach((button) => button.addEventListener("click", () => {
     state.wizardProtocol = button.dataset.addProtocol;
     $$("[data-add-protocol]").forEach((choice) => choice.classList.toggle("selected", choice === button));
+    if (button.dataset.addProtocol === "Z-Wave") {
+      startZwaveSearch();
+      return;
+    }
+    if (button.dataset.addProtocol === "Matter") {
+      renderMatterCodeStep();
+      return;
+    }
     $("#wizardNext").disabled = false;
   }));
 
   $("#wizardNext")?.addEventListener("click", () => {
+    if (state.wizardStep === 1 && state.wizardProtocol === "Z-Wave") {
+      startZwaveSearch();
+      return;
+    }
+    if (state.wizardStep === 1 && state.wizardProtocol === "Matter") {
+      renderMatterCodeStep();
+      return;
+    }
+    if (state.wizardStep === 2 && state.wizardProtocol === "Matter") {
+      startMatterCommission();
+      return;
+    }
     if (state.wizardStep === 1 && state.wizardProtocol) {
       renderWizardPairStep();
       return;
@@ -1201,7 +1433,7 @@ function bindDeviceWizard() {
       return;
     }
     if (state.wizardStep === 3 && state.wizardProfileReady) {
-      finishDeviceWizard();
+      saveWizardDeviceName();
       return;
     }
     if (state.wizardStep === 4) {
@@ -1219,12 +1451,23 @@ function bindDeviceWizard() {
       $("#wizardNext").textContent = "Continue";
       return;
     }
+    if (state.wizardStep === 3 && state.wizardProfileReady) {
+      closeModal($("#addDeviceModal"));
+      return;
+    }
     if (state.wizardStep === 3) {
       await cancelWizardJob();
       state.wizardPairing = false;
       state.wizardProfileReady = false;
-      renderWizardPairStep();
+      state.wizardJobId = null;
+      state.wizardJobStatus = null;
+      state.wizardJob = null;
+      setWizardStep(1);
+      $("#wizardTitle").textContent = "Add a device";
+      $("#wizardBack").textContent = "Cancel";
       $("#wizardBack").disabled = false;
+      $("#wizardNext").textContent = "Continue";
+      $("#wizardNext").disabled = state.wizardProtocol !== "Matter";
       return;
     }
     closeModal($("#addDeviceModal"));
@@ -1324,6 +1567,14 @@ function bindDevices() {
     if (wrapper.classList.contains("expanded")) $("#deviceSearch")?.focus();
   });
   $("#discoverDevices")?.addEventListener("click", openDeviceWizard);
+  const savedLayout = sessionStorage.getItem("station-device-layout") === "list" ? "list" : "cards";
+  const applyDeviceLayout = (layout) => {
+    $$("[data-device-layout]").forEach((item) => item.classList.toggle("active", item.dataset.deviceLayout === layout));
+    $("#deviceGrid")?.classList.toggle("is-list", layout === "list");
+    sessionStorage.setItem("station-device-layout", layout);
+  };
+  $$("[data-device-layout]").forEach((button) => button.addEventListener("click", () => applyDeviceLayout(button.dataset.deviceLayout)));
+  applyDeviceLayout(savedLayout);
 }
 
 function applyActivityFilters() {
@@ -1398,40 +1649,8 @@ function bindTabletNavigation() {
   $("#openTabletNav")?.setAttribute("aria-expanded", "false");
 }
 
-function bindSystemSettings() {
-  const button = $("#restartZwaveServer");
-  if (!button) return;
-  button.addEventListener("click", async () => {
-    if (!window.confirm("Restart Z-Wave JS Server? Z-Wave controls will be unavailable briefly.")) return;
-    const label = button.querySelector("span:last-child") || button;
-    const icon = button.querySelector("[aria-hidden=\"true\"]");
-    button.disabled = true;
-    button.classList.add("is-loading");
-    button.setAttribute("aria-busy", "true");
-    icon?.classList.add("restart-spinner");
-    if (label !== button) label.textContent = "Restarting…";
-    try {
-      await stationApi("/api/station/system/zwave-js-server/restart", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: "{}",
-      });
-      showToast("Z-Wave JS Server restarted");
-    } catch (error) {
-      console.error("Could not restart Z-Wave JS Server", error);
-      showToast(`Z-Wave JS restart failed · ${error.message}`);
-    } finally {
-      button.disabled = false;
-      button.classList.remove("is-loading");
-      button.removeAttribute("aria-busy");
-      icon?.classList.remove("restart-spinner");
-      if (label !== button) label.textContent = "Restart Z-Wave JS";
-    }
-  });
-}
-
 function bindSync() {
-  $("#syncButton").addEventListener("click", () => {
+  $("#syncButton")?.addEventListener("click", () => {
     const button = $("#syncButton");
     button.classList.add("syncing");
     button.querySelector("span").textContent = "Syncing Station…";
@@ -1443,35 +1662,6 @@ function bindSync() {
   });
   $("#refreshOverview").addEventListener("click", () => showToast("Overview refreshed · Station heartbeat received"));
   $("#notificationButton").addEventListener("click", () => showToast("3 notifications · all non-critical"));
-}
-
-async function resumeWizardJob() {
-  try {
-    const job = await stationApi("/api/station/zwave/inclusion");
-    if (!job?.status || ["idle", "completed", "failed", "cancelled"].includes(job.status)) return;
-    state.wizardProtocol = "Z-Wave";
-    state.wizardPairingMode = job.pairing_mode || "classic";
-    state.wizardJobId = job.id;
-    state.wizardJobStatus = job.status;
-    state.wizardJob = job;
-    state.wizardPairing = true;
-    openModal("#addDeviceModal");
-    setWizardStep(3);
-    $("#wizardBack").disabled = true;
-    $("#wizardNext").disabled = true;
-    $("#wizardNext").textContent = "Pairing…";
-    renderWizardJob(job);
-    pollWizardJob();
-  } catch (error) {
-    console.error("Could not resume Z-Wave inclusion", error);
-  }
-}
-
-function restoreViewFromLocation() {
-  const route = window.location.hash.replace(/^#/, "");
-  const view = route.split("/")[0];
-  if (viewLabels[view] && view !== "device") showView(view, { persist: false });
-  else if (view === "device") showView("device", { persist: false });
 }
 
 function init() {
@@ -1488,12 +1678,9 @@ function init() {
   bindModals();
   bindThemeSystem();
   bindSync();
-  bindSystemSettings();
   setAuthTab("login");
-  window.showStationView = showView;
-  restoreViewFromLocation();
-  window.addEventListener("hashchange", () => restoreViewFromLocation());
-  resumeWizardJob();
+  const savedView = location.hash.replace(/^#/, "");
+  if (viewLabels[savedView]) showView(savedView);
 }
 
 init();
