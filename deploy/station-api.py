@@ -1281,6 +1281,57 @@ def clear_removed_node_data(node_id: int) -> None:
         pass
 
 
+def metadata_user_name(metadata: dict, user_id: int) -> str:
+    value = metadata.get(str(user_id))
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        name = value.get("name") or value.get("user_name") or ""
+        return name if isinstance(name, str) else ""
+    return ""
+
+
+def metadata_user_pin(metadata: dict, user_id: int) -> str:
+    value = metadata.get(str(user_id))
+    if not isinstance(value, dict):
+        return ""
+    pin = value.get("pin")
+    return pin if isinstance(pin, str) and re.fullmatch(r"[0-9]{4,10}", pin) else ""
+
+
+def save_node_user_metadata(node_id: int, metadata: dict) -> None:
+    USER_METADATA_FILE.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        data = json.loads(USER_METADATA_FILE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    data[str(node_id)] = metadata
+    USER_METADATA_FILE.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
+def ensure_station_pin(node_id: int, user_id: int, name: str) -> str:
+    metadata = read_user_metadata(node_id)
+    pin = metadata_user_pin(metadata, user_id)
+    if pin:
+        return pin
+    try:
+        result = access_control_command(node_id, "get_credential_cached", {"credentialType": 1, "credentialSlot": user_id}, timeout=8)
+        credential = result.get("credential", result.get("result", {}).get("credential", result.get("result")))
+        data = credential.get("data") if isinstance(credential, dict) else None
+    except Exception:
+        return ""
+    if not isinstance(data, str) or not re.fullmatch(r"[0-9]{4,10}", data):
+        return ""
+    metadata[str(user_id)] = {"name": metadata_user_name(metadata, user_id) or name, "pin": data}
+    try:
+        save_node_user_metadata(node_id, metadata)
+    except OSError:
+        pass
+    return data
+
+
 def read_user_metadata(node_id: int) -> dict:
     try:
         data = json.loads(USER_METADATA_FILE.read_text(encoding="utf-8"))
@@ -1298,9 +1349,19 @@ def write_user_metadata(node_id: int, users: list[dict]) -> None:
         except (OSError, json.JSONDecodeError):
             data = {}
         existing = data.get(str(node_id), {})
-        metadata = {str(item.get("user_id", item.get("userId"))): item.get("name", item.get("userName", "")) for item in users if isinstance(item.get("user_id", item.get("userId")), int) and item.get("name", item.get("userName", ""))}
-        if isinstance(existing, dict) and isinstance(existing.get("_credentials"), dict):
+        if not isinstance(existing, dict):
+            existing = {}
+        metadata = {}
+        if isinstance(existing.get("_credentials"), dict):
             metadata["_credentials"] = existing["_credentials"]
+        for item in users:
+            if not isinstance(item, dict):
+                continue
+            user_id = item.get("user_id", item.get("userId"))
+            name = item.get("name", item.get("userName", ""))
+            if not isinstance(user_id, int) or not name:
+                continue
+            metadata[str(user_id)] = {"name": name, "pin": metadata_user_pin(existing, user_id)}
         for item in users:
             if not isinstance(item, dict):
                 continue
@@ -1333,7 +1394,7 @@ def append_device_log(node_id: int, kind: str, message: str, operation_method: s
         "message": message[:180],
         "operation_method": operation_method[:40] if operation_method else "",
         "user_id": user_id if isinstance(user_id, int) else None,
-        "user_name": read_user_metadata(node_id).get(str(user_id), "") if isinstance(user_id, int) else "",
+        "user_name": metadata_user_name(read_user_metadata(node_id), user_id) if isinstance(user_id, int) else "",
     }
     with _DEVICE_LOG_LOCK:
         with DEVICE_LOG_FILE.open("a", encoding="utf-8") as handle:
@@ -1850,6 +1911,14 @@ def read_node_users(node_id: int, command_classes: list[str]) -> dict:
             for user in safe_users:
                 if isinstance(user.get('user_id'), int) and user.get('name'):
                     cache_single_credential(node_id, user['user_id'], user['name'])
+            stored = read_user_metadata(node_id)
+            for user in safe_users:
+                user_id = user.get("user_id")
+                if not isinstance(user_id, int):
+                    continue
+                if not user.get("name"):
+                    user["name"] = metadata_user_name(stored, user_id)
+                user["pin"] = ensure_station_pin(node_id, user_id, user.get("name") or "")
             return {"method": method, "users": safe_users, "fingerprints": read_fingerprint_credentials(node_id)}
         except Exception:
             return {"method": method, "users": []}
@@ -1891,7 +1960,7 @@ def add_lock_user(node_id: int, payload: dict, command_classes: list[str]) -> di
     else:
         zwave_command("node.set_value", {"nodeId": node_id, "valueId": {"commandClass": 99, "endpoint": 0, "property": "userCode", "propertyKey": user_id}, "value": pin}, timeout=30)
     metadata = read_user_metadata(node_id)
-    metadata[str(user_id)] = name
+    metadata[str(user_id)] = {"name": name, "pin": pin}
     try:
         USER_METADATA_FILE.parent.mkdir(parents=True, exist_ok=True)
         try:
