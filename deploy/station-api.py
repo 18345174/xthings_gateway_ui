@@ -1994,9 +1994,7 @@ def set_zwave_lock(node_id: int, locked: bool) -> dict:
         append_device_log(node_id, "alert", "上锁失败" if locked else "开锁失败")
         raise
     accepted = bool(result.get("success", result.get("result", True)))
-    if accepted:
-        append_device_log(node_id, "lock" if locked else "unlock", ha_lock_log("RF lock operation") if locked else ha_lock_log("RF unlock operation"))
-    else:
+    if not accepted:
         append_device_log(node_id, "alert", "上锁失败" if locked else "开锁失败")
     return {"node_id": node_id, "locked": locked, "accepted": accepted}
 
