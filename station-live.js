@@ -639,10 +639,19 @@
     return "Unknown";
   }
 
-  function doorStateLabel(value) {
-    if (value === "closed") return "Closed";
-    if (value === "open") return "Open";
-    return "Unknown";
+  function lockEventTitle(item) {
+    const message = String(item?.message || "").trim();
+    const quoted = message.match(/:\s*'([^']+)'\s*$/);
+    if (quoted) return quoted[1];
+    const tail = message.split(":").pop().trim().replace(/^'+|'+$/g, "");
+    return tail || message || "Lock event";
+  }
+
+  function lockEventTime(value) {
+    const created = new Date(String(value || "").replace(/([+-]\d{2})(\d{2})$/, "$1:$2"));
+    if (Number.isNaN(created.getTime())) return "";
+    const pad = (part) => String(part).padStart(2, "0");
+    return `${created.getFullYear()}-${pad(created.getMonth() + 1)}-${pad(created.getDate())} ${pad(created.getHours())}:${pad(created.getMinutes())}:${pad(created.getSeconds())}`;
   }
 
   function eventClock(value) {
@@ -652,13 +661,24 @@
       : created.toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit" });
   }
 
+  let pendingLock = null;
+  const lockDetailCache = new Map();
+
   function paintLiveLockControl(detail) {
     const modal = document.getElementById("deviceControlModal");
     const content = document.getElementById("controlPanelContent");
     if (!modal || !content) return;
+    const cached = lockDetailCache.get(detail.id);
+    if ((!Array.isArray(detail.log) || detail.log.length === 0) && cached?.log?.length) {
+      detail = { ...detail, log: cached.log };
+    }
+    if (Array.isArray(detail.log) && detail.log.length) lockDetailCache.set(detail.id, detail);
     modal.dataset.lockDevice = detail.id;
+    modal.dataset.lockNode = String(detail.node_id);
+    modal.dataset.lockSignature = lockViewSignature(detail);
     const locked = detail.lock_state === "locked";
     const unlocked = detail.lock_state === "unlocked";
+    const phase = lockPhase(detail);
     const battery = Number.isFinite(Number(detail.battery)) ? `Battery ${detail.battery}%` : "Battery unavailable";
     const nodeLabel = `Node ${String(detail.node_id).padStart(3, "0")}`;
     const title = document.getElementById("controlDeviceTitle");
@@ -673,17 +693,16 @@
     }
     const operations = (detail.log || []).filter((item) => ["lock", "unlock", "alert"].includes(item.kind));
     const latestOperation = operations.find((item) => item.time);
-    const denied = operations.filter((item) => item.kind === "alert").length;
-    const activity = (operations.length ? operations : (detail.log || [])).slice(0, 4);
+    const activity = (operations.length ? operations : (detail.log || [])).slice().reverse();
     const activityMarkup = activity.length
-      ? activity.map((item) => `<div class="control-activity-row"><span class="activity-marker ${item.kind === "alert" ? "orange" : item.kind === "unlock" ? "blue" : "green"}"></span><div><strong>${escapeHtml(item.message || lockStateLabel(detail.lock_state))}</strong><small>${escapeHtml(item.operation_method || "Z-Wave")}</small></div><time>${escapeHtml(eventClock(item.time))}</time></div>`).join("")
+      ? activity.map((item) => `<div class="control-activity-row lock-event-row"><span class="activity-marker ${item.kind === "alert" ? "orange" : item.kind === "unlock" ? "blue" : "green"}"></span><strong>${escapeHtml(lockEventTitle(item))}</strong><time>${escapeHtml(lockEventTime(item.time))}</time></div>`).join("")
       : `<div class="control-activity-row"><span class="activity-marker blue"></span><div><strong>No lock activity yet</strong><small>Commands sent from Station will appear here</small></div><time></time></div>`;
     const doorNote = detail.door_status === "closed"
       ? "Door reports closed"
       : detail.door_status === "open"
         ? "Door reports open"
         : "Door status has not been reported";
-    content.innerHTML = `<div class="control-capability-grid"><section class="control-card primary-control"><div class="control-card-heading"><div><span class="eyebrow">PRIMARY CONTROL</span><h3>Lock state</h3></div><span class="state-badge ${locked ? "success" : unlocked ? "blue" : ""}">${locked ? "Secure" : escapeHtml(lockStateLabel(detail.lock_state))}</span></div><div class="lock-state"><span>${locked ? "⌂" : "⌑"}</span><div><strong>${escapeHtml(lockStateLabel(detail.lock_state))}</strong><small>${escapeHtml(latestOperation ? `Last operation ${eventClock(latestOperation.time)}` : "Live Z-Wave report")}</small></div></div><div class="control-button-grid"><button class="${locked ? "selected" : ""}" data-lock-command="lock" type="button" ${detail.control_available ? "" : "disabled"}>Lock</button><button class="${unlocked ? "selected" : ""}" data-lock-command="unlock" type="button" ${detail.control_available ? "" : "disabled"}>Unlock</button></div></section><section class="control-card"><div class="control-card-heading"><div><span class="eyebrow">SAFETY</span><h3>Door contact</h3></div></div><div class="control-metric"><strong>${escapeHtml(doorStateLabel(detail.door_status))}</strong><span>${escapeHtml(doorNote)}</span></div><div class="control-fact-row"><span>Bolt</span><b>${escapeHtml(lockStateLabel(detail.bolt_status))}</b></div><div class="control-fact-row"><span>Battery</span><b>${escapeHtml(Number.isFinite(Number(detail.battery)) ? `${detail.battery}%` : "Unavailable")}</b></div><div class="control-fact-row"><span>Alerts</span><b>${denied}</b></div></section></div><section class="control-card control-activity"><div class="control-card-heading"><div><span class="eyebrow">RECENT ACTIVITY</span><h3>Latest events</h3></div><button class="text-button" data-view-target="activity" type="button">View all</button></div>${activityMarkup}</section><section class="control-facts"><span>Basic information</span><strong>Area · ${escapeHtml(detail.area || "Unassigned")}</strong><strong>Protocol · Z-Wave${detail.secure ? " · Security S2" : ""}</strong><strong>${escapeHtml(detail.control_available ? "Commands execute locally on Station" : (detail.access_note || "Lock controls are not available"))}</strong></section>`;
+    content.innerHTML = `<div class="control-capability-grid lock-control-grid"><section class="control-card primary-control lock-panel"><button class="lock-orb is-${phase}" type="button" data-lock-command="${detail.lock_state === "locked" ? "unlock" : "lock"}" ${detail.control_available && phase !== "locking" && phase !== "unlocking" ? "" : "disabled"}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="16" r="1"></circle><rect x="3" y="10" width="18" height="12" rx="2"></rect><path d="${phase === "unlocked" || phase === "locking" ? "M7 10V7a5 5 0 0 1 9.33-2.5" : "M7 10V7a5 5 0 0 1 10 0v3"}"></path></svg><strong>${escapeHtml(lockPhaseLabel(phase))}</strong><small>${escapeHtml(lockPhaseHint(phase))}</small></button></section><section class="control-card"><div class="control-card-heading"><div><h3>Latest events</h3></div><button class="text-button" data-view-target="activity" type="button">View all</button></div><div class="control-event-scroll">${activityMarkup}</div></section></div>`;
     content.querySelector("[data-view-target]")?.addEventListener("click", () => {
       closeModal(modal);
       document.querySelector("[data-view='activity']")?.click();
@@ -693,11 +712,67 @@
     });
   }
 
+  function lockModalIsCurrent(deviceId) {
+    const modal = document.getElementById("deviceControlModal");
+    return Boolean(modal && !modal.hidden && modal.dataset.lockDevice === deviceId);
+  }
+
+  function lockPhase(detail) {
+    const pending = pendingLock && pendingLock.id === detail.id && detail.lock_state !== pendingLock.state;
+    if (pending) return pendingLock.state === "locked" ? "locking" : "unlocking";
+    if (detail.lock_state === "locked") return "locked";
+    if (detail.lock_state === "unlocked") return "unlocked";
+    return "unknown";
+  }
+
+  function lockPhaseLabel(phase) {
+    return { locked: "Locked", unlocked: "Unlocked", locking: "Locking", unlocking: "Unlocking" }[phase] || "Unknown";
+  }
+
+  function lockPhaseHint(phase) {
+    if (phase === "locked") return "Tap to unlock";
+    if (phase === "unlocked") return "Tap to lock";
+    if (phase === "locking" || phase === "unlocking") return "Waiting for the device";
+    return "Lock state unavailable";
+  }
+
+  function lockViewSignature(detail) {
+    const state = lockPhase(detail);
+    const events = (detail.log || [])
+      .filter((item) => ["lock", "unlock", "alert"].includes(item.kind))
+      .map((item) => `${item.time}|${item.kind}|${item.message}`)
+      .join(";");
+    return `${detail.id}|${state}|${detail.online}|${detail.battery}|${events}`;
+  }
+
   async function refreshLiveLockDetail(deviceId, nodeId) {
     const detail = await api(`/api/station/zwave/node/${nodeId}`);
     const modal = document.getElementById("deviceControlModal");
-    if (!modal || modal.hidden || modal.dataset.lockDevice !== deviceId) return;
+    if (!modal || modal.hidden || modal.dataset.lockDevice !== deviceId) return null;
+    if (pendingLock && pendingLock.id === detail.id && detail.lock_state === pendingLock.state) pendingLock = null;
+    if (modal.dataset.lockSignature === lockViewSignature(detail)) return detail;
     paintLiveLockControl(detail);
+    return detail;
+  }
+
+  let lockPollTimer = null;
+  let lockPollInFlight = false;
+
+  function ensureLockPolling() {
+    if (lockPollTimer) return;
+    lockPollTimer = window.setInterval(() => {
+      const modal = document.getElementById("deviceControlModal");
+      const deviceId = modal && !modal.hidden ? modal.dataset.lockDevice : "";
+      const nodeId = modal?.dataset.lockNode || "";
+      if (!deviceId || !nodeId) {
+        window.clearInterval(lockPollTimer);
+        lockPollTimer = null;
+        return;
+      }
+      if (lockPollInFlight) return;
+      lockPollInFlight = true;
+      refreshLiveLockDetail(deviceId, nodeId).catch((error) => console.error(error)).finally(() => { lockPollInFlight = false; });
+    }, 1000);
   }
 
   function openLiveLockControl(detail) {
@@ -705,13 +780,20 @@
       showPocNotice("The lock control page is not available");
       return;
     }
+    if (pendingLock && pendingLock.id !== detail.id) pendingLock = null;
     openControlForDevice(detail.id);
+    ensureLockPolling();
     refreshLiveLockDetail(detail.id, detail.node_id).catch((error) => console.error(error));
   }
 
   async function sendLiveLockCommand(detail, action) {
     const buttons = document.querySelectorAll("#controlPanelContent [data-lock-command]");
     buttons.forEach((button) => { button.disabled = true; });
+    const expected = action === "lock" ? "locked" : "unlocked";
+    const previousState = detail.lock_state;
+    const previousBolt = detail.bolt_status;
+    pendingLock = { id: detail.id, state: expected };
+    paintLiveLockControl(detail);
     try {
       const response = await fetch(`/api/station/zwave/node/${detail.node_id}/lock`, {
         method: "POST",
@@ -723,13 +805,12 @@
       if (!response.ok || payload.accepted === false) {
         throw new Error(payload.error || payload.message || "The lock did not accept the command");
       }
+      ensureLockPolling();
       showPocNotice(action === "lock" ? "Lock command sent" : "Unlock command sent");
-      paintLiveLockControl({ ...detail, lock_state: action === "lock" ? "locked" : "unlocked", bolt_status: action === "lock" ? "locked" : "unlocked" });
-      await refreshLiveLockDetail(detail.id, detail.node_id);
-      refresh();
     } catch (error) {
+      if (pendingLock && pendingLock.id === detail.id && pendingLock.state === expected) pendingLock = null;
+      paintLiveLockControl({ ...detail, lock_state: previousState, bolt_status: previousBolt });
       showPocNotice(error.message || "Lock command failed");
-      buttons.forEach((button) => { button.disabled = false; });
     }
   }
 
@@ -784,6 +865,10 @@
       renderLive(state.summary);
       renderSettings(state.summary);
       renderPocOnlyPages(state.summary);
+      const modal = document.getElementById("deviceControlModal");
+      const lockId = modal && !modal.hidden ? modal.dataset.lockDevice : "";
+      const openLock = lockId && state.summary.devices.find((item) => item.id === lockId && item.control_type === "lock");
+      if (openLock) refreshLiveLockDetail(openLock.id, openLock.node_id).catch((error) => console.error(error));
     } catch (error) {
       document.body.dataset.stationApi = "offline";
       console.error("Station API refresh failed", error);
