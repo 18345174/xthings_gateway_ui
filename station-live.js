@@ -599,14 +599,16 @@
       showPocNotice("Z-Wave node is no longer present in the current Station inventory.");
       return;
     }
+    if (detail.control_type === "lock") {
+      openLiveLockControl(detail);
+      return;
+    }
     const modal = controlModal();
     const statusTone = detail.online ? "ready" : "offline";
     const controlMarkup = detail.control_type === "thermostat"
       ? `<div class="poc-disabled-climate"><button type="button" disabled>−</button><strong>-- °C</strong><button type="button" disabled>+</button></div>`
-      : detail.control_type === "switch"
+        : detail.control_type === "switch"
         ? `<div class="poc-disabled-switch"><span><i></i></span><strong>Power state unavailable</strong></div>`
-        : detail.control_type === "lock"
-          ? `<div class="poc-disabled-switch"><span class="unknown-node">⌂</span><strong>Lock state unavailable</strong></div>`
         : `<div class="poc-disabled-switch"><span class="unknown-node">Z</span><strong>Device type pending</strong></div>`;
     modal.querySelector(".poc-control-panel").innerHTML = `
       <div class="poc-control-head">
@@ -630,6 +632,113 @@
       <div class="poc-control-links"><a href="http://10.10.10.251:8091/" target="_blank" rel="noreferrer">Open Z-Wave JS settings ↗</a></div>`;
     modal.hidden = false;
   }
+
+  function lockStateLabel(value) {
+    if (value === "locked") return "Locked";
+    if (value === "unlocked") return "Unlocked";
+    return "Unknown";
+  }
+
+  function doorStateLabel(value) {
+    if (value === "closed") return "Closed";
+    if (value === "open") return "Open";
+    return "Unknown";
+  }
+
+  function eventClock(value) {
+    const created = new Date(String(value || "").replace(/([+-]\d{2})(\d{2})$/, "$1:$2"));
+    return Number.isNaN(created.getTime())
+      ? ""
+      : created.toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit" });
+  }
+
+  function paintLiveLockControl(detail) {
+    const modal = document.getElementById("deviceControlModal");
+    const content = document.getElementById("controlPanelContent");
+    if (!modal || !content) return;
+    modal.dataset.lockDevice = detail.id;
+    const locked = detail.lock_state === "locked";
+    const unlocked = detail.lock_state === "unlocked";
+    const battery = Number.isFinite(Number(detail.battery)) ? `Battery ${detail.battery}%` : "Battery unavailable";
+    const nodeLabel = `Node ${String(detail.node_id).padStart(3, "0")}`;
+    const title = document.getElementById("controlDeviceTitle");
+    const subtitle = document.getElementById("controlDeviceSubtitle");
+    const status = document.getElementById("controlStatusBar");
+    const badge = modal.querySelector(".control-profile-badge");
+    if (title) title.textContent = detail.name || "Z-Wave lock";
+    if (subtitle) subtitle.textContent = `${detail.area || "Unassigned"} · ${nodeLabel}`;
+    if (badge) badge.textContent = detail.secure ? "Security S2" : "Z-Wave";
+    if (status) {
+      status.innerHTML = `<span class="${detail.online ? "control-online" : ""}"><i></i>${escapeHtml(detail.online ? "Online" : "Offline")}</span><span>${escapeHtml(lockStateLabel(detail.lock_state))}</span><span>${escapeHtml(battery)}</span><small>${escapeHtml(nodeLabel)} · ${escapeHtml(detail.transport || "Z-Wave")}</small>`;
+    }
+    const operations = (detail.log || []).filter((item) => ["lock", "unlock", "alert"].includes(item.kind));
+    const latestOperation = operations.find((item) => item.time);
+    const denied = operations.filter((item) => item.kind === "alert").length;
+    const activity = (operations.length ? operations : (detail.log || [])).slice(0, 4);
+    const activityMarkup = activity.length
+      ? activity.map((item) => `<div class="control-activity-row"><span class="activity-marker ${item.kind === "alert" ? "orange" : item.kind === "unlock" ? "blue" : "green"}"></span><div><strong>${escapeHtml(item.message || lockStateLabel(detail.lock_state))}</strong><small>${escapeHtml(item.operation_method || "Z-Wave")}</small></div><time>${escapeHtml(eventClock(item.time))}</time></div>`).join("")
+      : `<div class="control-activity-row"><span class="activity-marker blue"></span><div><strong>No lock activity yet</strong><small>Commands sent from Station will appear here</small></div><time></time></div>`;
+    const doorNote = detail.door_status === "closed"
+      ? "Door reports closed"
+      : detail.door_status === "open"
+        ? "Door reports open"
+        : "Door status has not been reported";
+    content.innerHTML = `<div class="control-capability-grid"><section class="control-card primary-control"><div class="control-card-heading"><div><span class="eyebrow">PRIMARY CONTROL</span><h3>Lock state</h3></div><span class="state-badge ${locked ? "success" : unlocked ? "blue" : ""}">${locked ? "Secure" : escapeHtml(lockStateLabel(detail.lock_state))}</span></div><div class="lock-state"><span>${locked ? "⌂" : "⌑"}</span><div><strong>${escapeHtml(lockStateLabel(detail.lock_state))}</strong><small>${escapeHtml(latestOperation ? `Last operation ${eventClock(latestOperation.time)}` : "Live Z-Wave report")}</small></div></div><div class="control-button-grid"><button class="${locked ? "selected" : ""}" data-lock-command="lock" type="button" ${detail.control_available ? "" : "disabled"}>Lock</button><button class="${unlocked ? "selected" : ""}" data-lock-command="unlock" type="button" ${detail.control_available ? "" : "disabled"}>Unlock</button></div></section><section class="control-card"><div class="control-card-heading"><div><span class="eyebrow">SAFETY</span><h3>Door contact</h3></div></div><div class="control-metric"><strong>${escapeHtml(doorStateLabel(detail.door_status))}</strong><span>${escapeHtml(doorNote)}</span></div><div class="control-fact-row"><span>Bolt</span><b>${escapeHtml(lockStateLabel(detail.bolt_status))}</b></div><div class="control-fact-row"><span>Battery</span><b>${escapeHtml(Number.isFinite(Number(detail.battery)) ? `${detail.battery}%` : "Unavailable")}</b></div><div class="control-fact-row"><span>Alerts</span><b>${denied}</b></div></section></div><section class="control-card control-activity"><div class="control-card-heading"><div><span class="eyebrow">RECENT ACTIVITY</span><h3>Latest events</h3></div><button class="text-button" data-view-target="activity" type="button">View all</button></div>${activityMarkup}</section><section class="control-facts"><span>Basic information</span><strong>Area · ${escapeHtml(detail.area || "Unassigned")}</strong><strong>Protocol · Z-Wave${detail.secure ? " · Security S2" : ""}</strong><strong>${escapeHtml(detail.control_available ? "Commands execute locally on Station" : (detail.access_note || "Lock controls are not available"))}</strong></section>`;
+    content.querySelector("[data-view-target]")?.addEventListener("click", () => {
+      closeModal(modal);
+      document.querySelector("[data-view='activity']")?.click();
+    });
+    content.querySelectorAll("[data-lock-command]").forEach((button) => {
+      button.addEventListener("click", () => sendLiveLockCommand(detail, button.dataset.lockCommand));
+    });
+  }
+
+  async function refreshLiveLockDetail(deviceId, nodeId) {
+    const detail = await api(`/api/station/zwave/node/${nodeId}`);
+    const modal = document.getElementById("deviceControlModal");
+    if (!modal || modal.hidden || modal.dataset.lockDevice !== deviceId) return;
+    paintLiveLockControl(detail);
+  }
+
+  function openLiveLockControl(detail) {
+    if (typeof openControlForDevice !== "function") {
+      showPocNotice("The lock control page is not available");
+      return;
+    }
+    openControlForDevice(detail.id);
+    refreshLiveLockDetail(detail.id, detail.node_id).catch((error) => console.error(error));
+  }
+
+  async function sendLiveLockCommand(detail, action) {
+    const buttons = document.querySelectorAll("#controlPanelContent [data-lock-command]");
+    buttons.forEach((button) => { button.disabled = true; });
+    try {
+      const response = await fetch(`/api/station/zwave/node/${detail.node_id}/lock`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        cache: "no-store",
+        body: JSON.stringify({ action }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || payload.accepted === false) {
+        throw new Error(payload.error || payload.message || "The lock did not accept the command");
+      }
+      showPocNotice(action === "lock" ? "Lock command sent" : "Unlock command sent");
+      paintLiveLockControl({ ...detail, lock_state: action === "lock" ? "locked" : "unlocked", bolt_status: action === "lock" ? "locked" : "unlocked" });
+      await refreshLiveLockDetail(detail.id, detail.node_id);
+      refresh();
+    } catch (error) {
+      showPocNotice(error.message || "Lock command failed");
+      buttons.forEach((button) => { button.disabled = false; });
+    }
+  }
+
+  window.renderStationDeviceControl = (deviceId) => {
+    const detail = state.summary?.devices.find((item) => item.id === deviceId && item.kind === "zwave" && item.control_type === "lock");
+    if (!detail) return false;
+    paintLiveLockControl(detail);
+    return true;
+  };
 
   function refreshSnapshots() {
     document.querySelectorAll("[data-live-snapshot]").forEach((image) => {
