@@ -1870,6 +1870,14 @@ def start_fingerprint_learn(node_id: int, user_id: int, slot: int | None, timeou
             raise ValueError("Fingerprint learning timeout must be between 5 and 120 seconds")
         body["timeout"] = timeout
     result = access_control_command(node_id, "start_credential_learn", body, timeout=30)
+    _fingerprint_learn[node_id] = {
+        "user_id": user_id,
+        "slot": slot,
+        "status": "learning",
+        "learn_status": 0,
+        "steps_remaining": None,
+        "updated_at": time.time(),
+    }
     return {"user_id": user_id, "slot": slot, "type": 9, "status": result.get("result", result.get("status", "started"))}
 
 
@@ -1877,6 +1885,10 @@ def cancel_fingerprint_learn(node_id: int, command_classes: list[str]) -> dict:
     if _user_method(command_classes) != "credential":
         raise RuntimeError("This lock does not expose User Credential CC")
     result = access_control_command(node_id, "cancel_credential_learn", timeout=30)
+    current = _fingerprint_learn.get(node_id)
+    if current:
+        current["status"] = "cancelled"
+        current["updated_at"] = time.time()
     return {"status": result.get("result", result.get("status", "cancelled"))}
 
 
