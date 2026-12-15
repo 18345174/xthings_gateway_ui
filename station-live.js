@@ -764,12 +764,13 @@
   }
 
   function lockActivityMarkup(detail) {
-    const events = (detail.log || []).filter((item) => ["lock", "unlock", "alert"].includes(item.kind)).slice().reverse();
+    const events = (detail.log || []).filter((item) => ["lock", "unlock", "alert", "fingerprint_add", "fingerprint_delete"].includes(item.kind)).slice().reverse();
     const rows = events.length
       ? events.map((item) => {
           const actor = lockEventActor(item);
-          const action = item.kind === "unlock" ? "Opened by" : item.kind === "lock" ? "Locked by" : "Reported by";
-          return `<div class="lock-activity-row"><span class="activity-marker ${item.kind === "alert" ? "orange" : item.kind === "unlock" ? "blue" : "green"}"></span><div><strong>${escapeHtml(lockEventTitle(item))}</strong><small>${escapeHtml(action)} ${escapeHtml(actor)} · ${escapeHtml(item.operation_method || "Unknown method")}</small></div><time>${escapeHtml(lockEventTime(item.time))}</time></div>`;
+          const action = item.kind === "unlock" ? "Opened by" : item.kind === "lock" ? "Locked by" : item.kind === "fingerprint_add" ? "Added for" : item.kind === "fingerprint_delete" ? "Removed for" : "Reported by";
+          const marker = item.kind === "alert" || item.kind === "fingerprint_delete" ? "orange" : item.kind === "unlock" || item.kind === "fingerprint_add" ? "blue" : "green";
+          return `<div class="lock-activity-row"><span class="activity-marker ${marker}"></span><div><strong>${escapeHtml(lockEventTitle(item))}</strong><small>${escapeHtml(action)} ${escapeHtml(actor)} · ${escapeHtml(item.operation_method || "Unknown method")}</small></div><time>${escapeHtml(lockEventTime(item.time))}</time></div>`;
         }).join("")
       : `<div class="lock-user-empty">No lock activity yet</div>`;
     return `<section class="control-card lock-user-card"><div class="control-card-heading"><div><h3>Activity</h3></div></div><div class="lock-activity-list">${rows}</div></section>`;
@@ -1171,7 +1172,7 @@
   function lockViewSignature(detail) {
     const state = lockPhase(detail);
     const events = (detail.log || [])
-      .filter((item) => ["lock", "unlock", "alert"].includes(item.kind))
+      .filter((item) => ["lock", "unlock", "alert", "fingerprint_add", "fingerprint_delete"].includes(item.kind))
       .map((item) => `${item.time}|${item.kind}|${item.message}`)
       .join(";");
     const users = (detail.users || []).map((user) => `${user.user_id}|${user.name}|${user.active}|${user.pin ? String(user.pin).length : 0}`).join(",");

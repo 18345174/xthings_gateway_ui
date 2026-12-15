@@ -1561,6 +1561,9 @@ def record_lock_notification(message: dict) -> None:
         credential_type = args.get("credentialType")
         slot = args.get("credentialSlot")
         if isinstance(user_id, int) and credential_type == 9 and isinstance(slot, int):
+            previous = _fingerprint_learn.get(node_id)
+            if not isinstance(previous, dict):
+                previous = {}
             learn_status = args.get("status")
             if learn_status == 1 or (event.get("event") == "credential learn completed" and args.get("success") is True):
                 state = "completed"
@@ -1574,8 +1577,11 @@ def record_lock_notification(message: dict) -> None:
                 "status": state,
                 "learn_status": learn_status,
                 "steps_remaining": args.get("stepsRemaining") if isinstance(args.get("stepsRemaining"), int) else 0,
+                "replacing": bool(previous.get("replacing")),
                 "updated_at": time.time(),
             }
+            if state == "completed" and previous.get("status") != "completed":
+                append_device_log(node_id, "fingerprint_add", "Fingerprint replaced" if previous.get("replacing") else "Fingerprint added", "Fingerprint", user_id)
         return
     credential_uuid = find_credential_uuid(args)
     if credential_uuid:
@@ -1876,6 +1882,7 @@ def start_fingerprint_learn(node_id: int, user_id: int, slot: int | None, timeou
         "status": "learning",
         "learn_status": 0,
         "steps_remaining": None,
+        "replacing": slot in used,
         "updated_at": time.time(),
     }
     return {"user_id": user_id, "slot": slot, "type": 9, "status": result.get("result", result.get("status", "started"))}
@@ -1900,6 +1907,7 @@ def delete_fingerprint(node_id: int, user_id: int, slot: int, command_classes: l
     if not isinstance(slot, int) or not 1 <= slot <= 255:
         raise ValueError("Fingerprint slot must be between 1 and 255")
     result = access_control_command(node_id, "delete_credential", {"userId": user_id, "credentialType": 9, "credentialSlot": slot}, timeout=30)
+    append_device_log(node_id, "fingerprint_delete", "Fingerprint removed", "Fingerprint", user_id)
     return {"user_id": user_id, "slot": slot, "type": 9, "status": result.get("result", result.get("status", "deleted"))}
 
 def read_fingerprint_learn_status(node_id: int) -> dict:
