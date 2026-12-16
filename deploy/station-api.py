@@ -1401,18 +1401,6 @@ def append_device_log(node_id: int, kind: str, message: str, operation_method: s
             handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
-def recent_log_matches(node_id: int, message: str, within: float = 12) -> bool:
-    for item in reversed(read_device_log(node_id)):
-        if item.get("message") != message:
-            continue
-        try:
-            stamp = calendar.timegm(time.strptime(item["time"], "%Y-%m-%dT%H:%M:%SZ"))
-        except (TypeError, ValueError):
-            return False
-        return time.time() - stamp <= within
-    return False
-
-
 def find_credential_uuid(value) -> str | None:
     if isinstance(value, dict):
         for key in ("stored_credential", "storedCredential", "credential", "credentialData"):
@@ -1593,8 +1581,7 @@ def record_lock_notification(message: dict) -> None:
         if not isinstance(label, str) or not label.strip():
             label = event.get("event") or "Device event"
         text = f"设备事件 · {label.strip()[:100]}"
-        if not recent_log_matches(node_id, text):
-            append_device_log(node_id, "event", text)
+        append_device_log(node_id, "event", text)
         return
     try:
         code = int(args.get("event"))
@@ -1623,17 +1610,10 @@ def record_lock_notification(message: dict) -> None:
                 user_id = pending_credential_user(node_id)
             except Exception:
                 user_id = None
-        try:
-            duplicate = recent_log_matches(node_id, text)
-        except Exception:
-            duplicate = False
-        if not duplicate:
-            append_device_log(node_id, kind, text, operation_method, user_id)
+        append_device_log(node_id, kind, text, operation_method, user_id)
         return
     if kind in {"lock", "unlock"}:
         note_lock_report(node_id, kind)
-    if recent_log_matches(node_id, text):
-        return
     append_device_log(node_id, kind, text, operation_method, user_id)
 
 
@@ -1720,12 +1700,16 @@ def read_device_log(node_id: int) -> list[dict]:
     if not DEVICE_LOG_FILE.exists():
         return []
     entries: list[dict] = []
-    for line in DEVICE_LOG_FILE.read_text(encoding="utf-8").splitlines()[-300:]:
+    visible_kinds = {"lock", "unlock", "alert", "fingerprint_add", "fingerprint_delete"}
+    for line in DEVICE_LOG_FILE.read_text(encoding="utf-8").splitlines():
         try:
             item = json.loads(line)
         except json.JSONDecodeError:
             continue
         if item.get("node_id") != node_id or not isinstance(item.get("message"), str):
+            continue
+        kind = item.get("kind") if isinstance(item.get("kind"), str) else "event"
+        if kind not in visible_kinds:
             continue
         stored_method = item.get("operation_method") or ""
         if stored_method == "Credential" and "Credential " in item["message"]:
@@ -1742,7 +1726,7 @@ def read_device_log(node_id: int) -> list[dict]:
         entries.append(
             {
                 "time": item.get("time"),
-                "kind": item.get("kind") if isinstance(item.get("kind"), str) else "event",
+                "kind": kind,
                 "message": item["message"][:180],
                 "operation_method": stored_method,
                 "user_id": item.get("user_id"),
