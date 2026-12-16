@@ -712,7 +712,7 @@
       bindLockUserForm(detail);
       return;
     }
-    const operations = (detail.log || []).filter((item) => ["lock", "unlock", "alert"].includes(item.kind));
+    const operations = (detail.log || []).filter((item) => ["lock", "unlock", "alert", "notice", "fingerprint_add", "fingerprint_delete"].includes(item.kind));
     const latestOperation = operations.find((item) => item.time);
     const activity = (operations.length ? operations : (detail.log || [])).slice().reverse();
     const activityMarkup = activity.length
@@ -723,10 +723,10 @@
       : detail.door_status === "open"
         ? "Door reports open"
         : "Door status has not been reported";
-    content.innerHTML = `<div class="control-capability-grid lock-control-grid"><section class="control-card primary-control lock-panel"><button class="lock-orb is-${phase}" type="button" data-lock-command="${detail.lock_state === "locked" ? "unlock" : "lock"}" ${detail.control_available && phase !== "locking" && phase !== "unlocking" ? "" : "disabled"}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="16" r="1"></circle><rect x="3" y="10" width="18" height="12" rx="2"></rect><path d="${phase === "unlocked" || phase === "locking" ? "M7 10V7a5 5 0 0 1 9.33-2.5" : "M7 10V7a5 5 0 0 1 10 0v3"}"></path></svg><strong>${escapeHtml(lockPhaseLabel(phase))}</strong><small>${escapeHtml(lockPhaseHint(phase))}</small></button></section><section class="control-card"><div class="control-card-heading"><div><h3>Latest events</h3></div><button class="text-button" data-view-target="activity" type="button">View all</button></div><div class="control-event-scroll">${activityMarkup}</div></section></div>`;
+    content.innerHTML = `<div class="control-capability-grid lock-control-grid"><section class="control-card primary-control lock-panel"><button class="lock-orb is-${phase}" type="button" data-lock-command="${detail.lock_state === "locked" ? "unlock" : "lock"}" ${detail.control_available && phase !== "locking" && phase !== "unlocking" ? "" : "disabled"}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="16" r="1"></circle><rect x="3" y="10" width="18" height="12" rx="2"></rect><path d="${phase === "unlocked" || phase === "locking" ? "M7 10V7a5 5 0 0 1 9.33-2.5" : "M7 10V7a5 5 0 0 1 10 0v3"}"></path></svg><strong>${escapeHtml(lockPhaseLabel(phase))}</strong><small>${escapeHtml(lockPhaseHint(phase))}</small></button></section><section class="control-card"><div class="control-card-heading"><div><h3>Recent activity</h3></div><button class="text-button" data-view-target="activity" type="button">View all</button></div><div class="control-event-scroll">${activityMarkup}</div></section></div>`;
     content.querySelector("[data-view-target]")?.addEventListener("click", () => {
-      closeModal(modal);
-      document.querySelector("[data-view='activity']")?.click();
+      lockPanelView = "activity";
+      paintLiveLockControl(detail);
     });
     content.querySelectorAll("[data-lock-command]").forEach((button) => {
       button.addEventListener("click", () => sendLiveLockCommand(detail, button.dataset.lockCommand));
@@ -765,12 +765,12 @@
   }
 
   function lockActivityMarkup(detail) {
-    const events = (detail.log || []).filter((item) => ["lock", "unlock", "alert", "fingerprint_add", "fingerprint_delete"].includes(item.kind)).slice().reverse();
+    const events = (detail.log || []).filter((item) => ["lock", "unlock", "alert", "notice", "fingerprint_add", "fingerprint_delete"].includes(item.kind)).slice().reverse();
     const rows = events.length
       ? `<div class="lock-activity-head"><span></span><span>Operation</span><span>User</span><span>Method</span><span>Time</span></div>${events.map((item) => {
           const name = String(item.user_name || "").trim();
           const method = String(item.operation_method || "").trim();
-          const marker = item.kind === "alert" || item.kind === "fingerprint_delete" ? "orange" : item.kind === "unlock" || item.kind === "fingerprint_add" ? "blue" : "green";
+          const marker = item.kind === "alert" || item.kind === "fingerprint_delete" || (item.kind === "notice" && /tamper/i.test(item.message || "")) ? "orange" : item.kind === "unlock" || item.kind === "fingerprint_add" || item.kind === "notice" ? "blue" : "green";
           return `<div class="lock-activity-row"><span class="activity-marker ${marker}"></span><strong>${escapeHtml(lockEventTitle(item))}</strong><span>${escapeHtml(name || "-")}</span><span>${escapeHtml(method || "-")}</span><time>${escapeHtml(lockEventTime(item.time))}</time></div>`;
         }).join("")}`
       : `<div class="lock-user-empty">No lock activity yet</div>`;
@@ -1278,7 +1278,7 @@
   function lockViewSignature(detail) {
     const state = lockPhase(detail);
     const events = (detail.log || [])
-      .filter((item) => ["lock", "unlock", "alert", "fingerprint_add", "fingerprint_delete"].includes(item.kind))
+      .filter((item) => ["lock", "unlock", "alert", "notice", "fingerprint_add", "fingerprint_delete"].includes(item.kind))
       .map((item) => `${item.time}|${item.kind}|${item.message}`)
       .join(";");
     const users = (detail.users || []).map((user) => `${user.user_id}|${user.name}|${user.active}|${user.pin ? String(user.pin).length : 0}`).join(",");

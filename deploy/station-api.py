@@ -1636,6 +1636,31 @@ def record_lock_notification(message: dict) -> None:
         direct_user_id = find_event_user_id(args)
         _pending_credential_usage[node_id] = (credential_uuid, time.monotonic(), direct_user_id)
     is_access_control = args.get("type") in (6, "6") or args.get("label") == "Access Control"
+    if event.get("event") == "notification" and not is_access_control:
+        try:
+            code = int(args.get("event"))
+        except (TypeError, ValueError):
+            return
+        if code <= 0:
+            return
+        try:
+            note_type = int(args.get("type"))
+        except (TypeError, ValueError):
+            note_type = None
+        titles = {
+            (8, 1): "Power on",
+            (7, 4): "Tamper, invalid code",
+        }
+        event_label = args.get("eventLabel")
+        label = args.get("label")
+        text = titles.get((note_type, code))
+        if not text and isinstance(event_label, str) and event_label.strip():
+            text = event_label.strip()
+        if not text and isinstance(label, str) and label.strip():
+            text = label.strip()
+        method = label.strip() if isinstance(label, str) and label.strip() else "Notification"
+        append_device_log(node_id, "notice", text or "Device notification", method, None)
+        return
     if event.get("event") != "notification" or not is_access_control:
         label = args.get("label")
         if not isinstance(label, str) or not label.strip():
@@ -1760,7 +1785,7 @@ def read_device_log(node_id: int) -> list[dict]:
     if not DEVICE_LOG_FILE.exists():
         return []
     entries: list[dict] = []
-    visible_kinds = {"lock", "unlock", "alert", "fingerprint_add", "fingerprint_delete"}
+    visible_kinds = {"lock", "unlock", "alert", "notice", "fingerprint_add", "fingerprint_delete"}
     for line in DEVICE_LOG_FILE.read_text(encoding="utf-8").splitlines():
         try:
             item = json.loads(line)
