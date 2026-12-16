@@ -712,6 +712,16 @@
       bindLockUserForm(detail);
       return;
     }
+    if (lockPanelView === "info") {
+      content.innerHTML = lockInfoMarkup(detail);
+      bindLockInfo(detail);
+      return;
+    }
+    if (lockPanelView === "settings") {
+      content.innerHTML = lockSettingsMarkup(detail);
+      bindLockSettings(detail);
+      return;
+    }
     const operations = (detail.log || []).filter((item) => ["lock", "unlock", "alert", "notice", "fingerprint_add", "fingerprint_delete"].includes(item.kind));
     const latestOperation = operations.find((item) => item.time);
     const activity = (operations.length ? operations : (detail.log || [])).slice().reverse();
@@ -1265,12 +1275,260 @@
         const modal = document.getElementById("deviceControlModal");
         if (!modal || modal.hidden || !modal.dataset.lockDevice) return;
         const view = button.dataset.controlTab;
-        if (!["control", "activity", "user"].includes(view)) return;
+        if (!["control", "activity", "user", "info", "settings"].includes(view)) return;
         if (lockPanelView === view) return;
         lockPanelView = view;
         modal.dataset.lockSignature = "";
         const cached = lockDetailCache.get(modal.dataset.lockDevice);
         if (cached) paintLiveLockControl(cached);
+      });
+    });
+  }
+
+
+  function lockFeatureReadings(detail, title) {
+    const feature = (detail.features || []).find((item) => item.title === title);
+    return feature && Array.isArray(feature.readings) ? feature.readings : [];
+  }
+
+  function lockReadingText(readings, label) {
+    const item = readings.find((reading) => reading.label === label);
+    if (!item) return "";
+    if (item.state !== null && item.state !== undefined && String(item.state).trim()) return String(item.state);
+    if (item.value === null || item.value === undefined || item.value === "") return "";
+    return String(item.value);
+  }
+
+  function lockInfoChevron() {
+    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg>`;
+  }
+
+  function lockDeviceType(value) {
+    const parts = String(value || "").split("/").map((part) => part.trim()).filter(Boolean);
+    return parts.length > 1 ? parts[parts.length - 1] : parts[0] || "";
+  }
+
+  function lockInfoMarkup(detail) {
+    const identity = lockFeatureReadings(detail, "Identity");
+    const version = lockFeatureReadings(detail, "Version");
+    const editable = [
+      ["Device Name", "name", detail.name || ""],
+      ["Device Area", "area", detail.area || "Unassigned"],
+    ].map(([label, field, value]) => `<button class="control-fact-row lock-info-edit" type="button" data-edit-info="${field}" data-info-value="${escapeHtml(value)}"><span>${escapeHtml(label)}</span><span class="lock-info-value"><b>${escapeHtml(value || "-")}</b>${lockInfoChevron()}</span></button>`).join("");
+    const facts = [
+      ["Node ID", detail.node_id],
+      ["Device Type", lockDeviceType(detail.device_class)],
+      ["Battery", detail.battery === null || detail.battery === undefined || detail.battery === "" ? "" : `${detail.battery}%`],
+      ["Manufacturer ID", lockReadingText(identity, "Manufacturer ID")],
+      ["Product Type", lockReadingText(identity, "Product type")],
+      ["Product ID", lockReadingText(identity, "Product ID")],
+      ["Application Version", lockReadingText(version, "Application version")],
+      ["Z-Wave Protocol", lockReadingText(version, "Z-Wave protocol version")],
+    ].filter(([, value]) => value !== null && value !== undefined && String(value).trim());
+    const rows = facts.map(([label, value]) => `<div class="control-fact-row"><span>${escapeHtml(label)}</span><b>${escapeHtml(String(value))}</b></div>`).join("");
+    return `<section class="control-card lock-user-card"><div class="control-card-heading"><div><h3>Device info</h3></div></div><div class="lock-detail-scroll">${editable}${rows}</div><div class="lock-delete-device"><button type="button" data-delete-device>Delete device</button></div></section>`;
+  }
+
+  function stationAreaNames() {
+    const names = window.stationAreaNames;
+    return Array.isArray(names) && names.length ? names : ["Living Room", "Main Entrance", "Bedroom Wing", "Back Garden", "Laundry", "Unassigned"];
+  }
+
+  function openLockInfoDialog(detail, field, current) {
+    document.querySelector(".lock-info-dialog")?.remove();
+    const title = field === "name" ? "Device Name" : "Device Area";
+    const dialog = document.createElement("div");
+    dialog.className = "modal-backdrop lock-user-dialog lock-info-dialog";
+    const control = field === "area"
+      ? `<p>Choose an existing area.</p><select name="value" aria-label="Device Area">${stationAreaNames().map((area) => `<option${area === current ? " selected" : ""}>${escapeHtml(area)}</option>`).join("")}</select>`
+      : `<label>${title}<input name="value" maxlength="80" required value="${escapeHtml(current)}"></label>`;
+    dialog.innerHTML = `<form class="lock-user-dialog-card"><button class="modal-close" type="button" data-close-info>×</button><h2>${title}</h2>${control}<div class="lock-user-form-actions"><button type="button" data-close-info>Cancel</button><button type="submit">Save</button></div></form>`;
+    const form = dialog.querySelector("form");
+    const close = () => dialog.remove();
+    dialog.addEventListener("click", (event) => {
+      if (event.target === dialog) close();
+    });
+    dialog.querySelectorAll("[data-close-info]").forEach((button) => button.addEventListener("click", close));
+    dialog.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") close();
+    });
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const value = String(new FormData(form).get("value") || "").trim();
+      if (field === "name" && !value) {
+        showPocNotice("Device name is required");
+        return;
+      }
+      const submit = form.querySelector("[type='submit']");
+      if (submit) submit.disabled = true;
+      try {
+        const response = await fetch(field === "area" ? `/api/station/devices/${encodeURIComponent(detail.id)}/area` : `/api/station/zwave/node/${detail.node_id}/info`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          cache: "no-store",
+          body: JSON.stringify(field === "area" ? { area: value } : { name: value }),
+        });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(payload.error || payload.message || "Unable to save device info");
+        close();
+        showPocNotice(field === "name" ? "Device name saved" : "Device area saved");
+        const modal = document.getElementById("deviceControlModal");
+        if (modal) modal.dataset.lockSignature = "";
+        window.dispatchEvent(new Event("station:refresh"));
+      } catch (error) {
+        if (submit) submit.disabled = false;
+        showPocNotice(error.message || "Unable to save device info");
+      }
+    });
+    document.body.appendChild(dialog);
+    form.querySelector("input")?.focus();
+  }
+
+  let lockDeletePoll = 0;
+
+  function stopDeviceExclusionPoll() {
+    window.clearTimeout(lockDeletePoll);
+    lockDeletePoll = 0;
+  }
+
+  async function pollDeviceExclusion(detail, dialog) {
+    try {
+      const job = await api("/api/station/zwave/inclusion");
+      if (!dialog.isConnected || job.operation !== "exclusion") return;
+      const status = dialog.querySelector("[data-delete-status]");
+      if (status && job.message) status.textContent = job.message;
+      if (job.status === "completed") {
+        stopDeviceExclusionPoll();
+        if (Number(job.node_id) !== Number(detail.node_id)) {
+          if (status) status.textContent = "A different device was removed. This device is still paired.";
+          const confirm = dialog.querySelector("[data-confirm-delete]");
+          if (confirm) confirm.disabled = false;
+          window.dispatchEvent(new Event("station:refresh"));
+          return;
+        }
+        dialog.remove();
+        closeModal(document.getElementById("deviceControlModal"));
+        showPocNotice("Device removed");
+        window.dispatchEvent(new Event("station:refresh"));
+        return;
+      }
+      if (job.status === "failed" || job.status === "cancelled") {
+        stopDeviceExclusionPoll();
+        if (status) status.textContent = job.error || job.message || "The device was not removed.";
+        const confirm = dialog.querySelector("[data-confirm-delete]");
+        if (confirm) confirm.disabled = false;
+        return;
+      }
+      lockDeletePoll = window.setTimeout(() => pollDeviceExclusion(detail, dialog), 1000);
+    } catch (error) {
+      stopDeviceExclusionPoll();
+      const status = dialog.querySelector("[data-delete-status]");
+      if (status) status.textContent = error.message || "Unable to check exclusion.";
+    }
+  }
+
+  function openDeleteDeviceDialog(detail) {
+    document.querySelector(".lock-delete-dialog")?.remove();
+    stopDeviceExclusionPoll();
+    const name = String(detail.name || "This device").trim();
+    const dialog = document.createElement("div");
+    dialog.className = "modal-backdrop lock-user-dialog lock-info-dialog lock-delete-dialog";
+    dialog.innerHTML = `<div class="lock-user-dialog-card"><h2>Delete device</h2><p>${escapeHtml(name)} will be removed only after the controller reports that it left the Z-Wave network.</p><p data-delete-status>Put the lock into exclusion mode when deletion starts. This is often the same button sequence used for pairing.</p><div class="lock-user-form-actions"><button type="button" data-cancel-delete>Cancel</button><button class="danger" type="button" data-confirm-delete>Delete</button></div></div>`;
+    let exclusionStarted = false;
+    const close = async (cancelJob) => {
+      stopDeviceExclusionPoll();
+      dialog.remove();
+      if (!cancelJob || !exclusionStarted) return;
+      try {
+        await fetch("/api/station/zwave/inclusion/cancel", { method: "POST", cache: "no-store" });
+      } catch {
+        /* The controller may already be idle. */
+      }
+    };
+    dialog.addEventListener("click", (event) => {
+      if (event.target === dialog) close(true);
+    });
+    dialog.querySelector("[data-cancel-delete]").addEventListener("click", () => close(true));
+    dialog.querySelector("[data-confirm-delete]").addEventListener("click", async (event) => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      exclusionStarted = true;
+      const status = dialog.querySelector("[data-delete-status]");
+      if (status) status.textContent = "Starting exclusion. Put this lock into exclusion mode.";
+      try {
+        const response = await fetch("/api/station/zwave/exclusion/start", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          cache: "no-store",
+          body: "{}",
+        });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(payload.error || payload.message || "Unable to start exclusion");
+        pollDeviceExclusion(detail, dialog);
+      } catch (error) {
+        button.disabled = false;
+        if (status) status.textContent = error.message || "Unable to start exclusion";
+      }
+    });
+    document.body.appendChild(dialog);
+  }
+
+  function bindLockInfo(detail) {
+    document.getElementById("controlPanelContent")?.querySelectorAll("[data-edit-info]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const field = button.dataset.editInfo;
+        if (field !== "name" && field !== "area") return;
+        openLockInfoDialog(detail, field, button.dataset.infoValue || "");
+      });
+    });
+    document.getElementById("controlPanelContent")?.querySelector("[data-delete-device]")?.addEventListener("click", () => openDeleteDeviceDialog(detail));
+  }
+
+  function lockSettingsMarkup(detail) {
+    const readings = lockFeatureReadings(detail, "Configuration").filter((item) => item.writeable && Number.isInteger(item.parameter));
+    const rows = readings.length
+      ? readings.map((item) => {
+          const value = Number(item.value);
+          const min = Number.isFinite(Number(item.min)) ? ` min="${Number(item.min)}"` : "";
+          const max = Number.isFinite(Number(item.max)) ? ` max="${Number(item.max)}"` : "";
+          const control = Number(item.min) === 0 && Number(item.max) === 1
+            ? `<select data-setting-value><option value="0"${value === 0 ? " selected" : ""}>Off</option><option value="1"${value === 1 ? " selected" : ""}>On</option></select>`
+            : `<input data-setting-value type="number" inputmode="numeric" value="${Number.isFinite(value) ? value : ""}"${min}${max}>`;
+          return `<div class="lock-setting-row" data-setting="${item.parameter}"><span>${escapeHtml(item.label || `Parameter ${item.parameter}`)}</span>${control}<button type="button" data-save-setting>Save</button></div>`;
+        }).join("")
+      : `<div class="lock-user-empty">This device does not expose configuration settings</div>`;
+    return `<section class="control-card lock-user-card"><div class="control-card-heading"><div><h3>Configuration</h3></div></div><div class="lock-detail-scroll">${rows}</div></section>`;
+  }
+
+  function bindLockSettings(detail) {
+    const content = document.getElementById("controlPanelContent");
+    content?.querySelectorAll("[data-save-setting]").forEach((button) => {
+      button.addEventListener("click", async () => {
+        const row = button.closest("[data-setting]");
+        const parameter = Number(row?.dataset.setting);
+        const value = Number(row?.querySelector("[data-setting-value]")?.value);
+        if (!Number.isInteger(parameter) || !Number.isInteger(value)) {
+          showPocNotice("Enter a whole number");
+          return;
+        }
+        button.disabled = true;
+        try {
+          const response = await fetch(`/api/station/zwave/node/${detail.node_id}/configuration`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            cache: "no-store",
+            body: JSON.stringify({ parameter, value }),
+          });
+          const payload = await response.json().catch(() => ({}));
+          if (!response.ok) throw new Error(payload.error || payload.message || "Unable to save setting");
+          showPocNotice("Setting saved");
+          const modal = document.getElementById("deviceControlModal");
+          if (modal) modal.dataset.lockSignature = "";
+          await refreshLiveLockDetail(detail.id, detail.node_id);
+        } catch (error) {
+          button.disabled = false;
+          showPocNotice(error.message || "Unable to save setting");
+        }
       });
     });
   }
@@ -1284,7 +1542,8 @@
     const users = (detail.users || []).map((user) => `${user.user_id}|${user.name}|${user.active}|${user.pin ? String(user.pin).length : 0}`).join(",");
     const prints = (detail.fingerprints || []).map((item) => `${item.user_id}:${item.slot}`).join(",");
     const learning = detail.fingerprint_learning || {};
-    return `${detail.id}|${lockPanelView}|${state}|${detail.online}|${detail.battery}|${users}|${prints}|${learning.status || ""}|${learning.user_id ?? ""}|${learning.steps_remaining ?? ""}|${events}`;
+    const settings = lockFeatureReadings(detail, "Configuration").map((item) => `${item.parameter}:${item.value}`).join(",");
+    return `${detail.id}|${detail.name || ""}|${detail.area || ""}|${lockPanelView}|${state}|${detail.online}|${detail.battery}|${users}|${prints}|${learning.status || ""}|${learning.user_id ?? ""}|${learning.steps_remaining ?? ""}|${settings}|${events}`;
   }
 
   async function refreshLiveLockDetail(deviceId, nodeId) {

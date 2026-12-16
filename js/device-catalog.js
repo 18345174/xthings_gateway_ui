@@ -173,12 +173,16 @@
     return `<section class="control-card"><div class="control-card-heading"><div><span class="eyebrow">DEVICE INFO</span><h3>Capability summary</h3></div></div><div class="device-tags">${device.modules.map((id) => `<span>${escapeHtml(MODULES[id] || id)}</span>`).join("")}</div>${facts.map(([label, value]) => `<div class="control-fact-row"><span>${escapeHtml(label)}</span><b>${escapeHtml(value)}</b></div>`).join("")}</section>`;
   }
 
+  function settingsView() {
+    return `<section class="control-card"><div class="control-card-heading"><div><span class="eyebrow">CONFIGURATION</span><h3>Configuration</h3></div></div><p class="control-note">This device does not expose configuration settings.</p></section>`;
+  }
+
   function paint(device) {
     const content = document.querySelector("#controlPanelContent");
     if (!content) return;
     const view = device.view || "control";
     document.querySelectorAll("[data-control-tab]").forEach((button) => button.classList.toggle("selected", button.dataset.controlTab === view));
-    content.innerHTML = view === "activity" ? activityView(device) : view === "automation" ? automationView(device) : view === "info" ? infoView(device) : controlView(device);
+    content.innerHTML = view === "activity" ? activityView(device) : view === "info" ? infoView(device) : view === "settings" ? settingsView(device) : controlView(device);
     document.querySelector("#controlDeviceTitle").textContent = device.name;
     document.querySelector("#controlDeviceSubtitle").textContent = `${device.area} · ${device.model}`;
     document.querySelector("#controlStatusBar").innerHTML = `<span class="control-online"><i></i>Online</span><span>${escapeHtml(device.state)}</span><span>${escapeHtml(device.power)}</span><span>${escapeHtml(device.area)}</span>`;

@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Xthings Station · Cloud control center</title>
-    <link rel="stylesheet" href="/css/styles.css?v=20261216-lock-notices" />
+    <link rel="stylesheet" href="/css/styles.css?v=20261216-delete-device" />
     <link rel="stylesheet" href="/css/station-live.css?v=20261208-station-pro-logo-2" />
   </head>
   <body>
@@ -293,7 +293,7 @@
       </div>
     </div>
     <div class="modal-backdrop" id="areaModal" hidden><div class="area-modal"><button class="modal-close" data-close-modal>×</button><p class="eyebrow">DEVICE ORGANIZATION</p><h2>Assign an Area</h2><div class="area-assignment-device"><span class="device-thumb lock-thumb">◈</span><div><strong id="areaDeviceName">Device</strong><small>Area membership applies to filters and automations.</small></div></div><label class="modal-field">Area<select id="areaSelect"><option>Living Room</option><option>Main Entrance</option><option>Bedroom Wing</option><option>Back Garden</option><option>Laundry</option><option>Unassigned</option></select></label><div class="modal-actions"><button class="button button-secondary" data-close-modal>Cancel</button><button class="button button-primary" id="saveAreaAssignment">Save area</button></div></div></div>
-    <div class="modal-backdrop" id="deviceControlModal" hidden><div class="device-control-modal"><button class="modal-close" data-close-modal>×</button><div class="device-control-header"><div><h2 id="controlDeviceTitle">Device</h2><p id="controlDeviceSubtitle">Area · Capability profile</p></div></div><div class="control-status-bar" id="controlStatusBar"></div><div class="control-tabs"><button class="selected" data-control-tab="control">Control</button><button data-control-tab="activity">Activity</button><button data-control-tab="user">User</button><button data-control-tab="automation">Automation</button><button data-control-tab="info">Device info</button></div><div id="controlPanelContent"></div></div></div>
+    <div class="modal-backdrop" id="deviceControlModal" hidden><div class="device-control-modal"><button class="modal-close" data-close-modal>×</button><div class="device-control-header"><div><h2 id="controlDeviceTitle">Device</h2><p id="controlDeviceSubtitle">Area · Capability profile</p></div></div><div class="control-status-bar" id="controlStatusBar"></div><div class="control-tabs"><button class="selected" data-control-tab="control">Control</button><button data-control-tab="activity">Activity</button><button data-control-tab="user">User</button><button data-control-tab="info">Device info</button><button data-control-tab="settings">Configuration</button></div><div id="controlPanelContent"></div></div></div>
     <div class="modal-backdrop" id="dashboardPickerModal" hidden><div class="dashboard-picker-modal"><button class="modal-close" data-close-modal>×</button><p class="eyebrow">OVERVIEW DASHBOARD</p><h2>Add a device control</h2><div class="dashboard-device-list">
       <label><span class="device-thumb sensor-thumb">⌁</span><span><strong>Laundry leak sensor</strong><small>Sensor · Battery 76%</small></span><input type="radio" name="dashboardDevice" value="laundry-leak-sensor" /></label>
       <label><span class="device-thumb light-thumb">☼</span><span><strong>Living room ceiling</strong><small>Lighting · Matter</small></span><input type="radio" name="dashboardDevice" value="living-room-ceiling" /></label>
@@ -370,6 +370,6 @@
     <div class="modal-backdrop" id="helpModal" hidden><div class="help-modal"><button class="modal-close" data-close-modal>×</button><span class="help-icon">?</span><h2>Station guide</h2><div class="help-steps"><div><b>1</b><span>Pair devices on Station</span></div><div><b>2</b><span>Build automations that run locally</span></div><div><b>3</b><span>Operate and review from Cloud</span></div></div><button class="button button-primary button-block" data-close-modal>Got it</button></div></div>
     <script src="/vendor/hls.min.js"></script>
     <script src="/js/app.js?v=20261215-control-labels"></script>
-    <script src="/js/station-live.js?v=20261216-lock-notices"></script>
+    <script src="/js/station-live.js?v=20261216-delete-device"></script>
   </body>
 </html>

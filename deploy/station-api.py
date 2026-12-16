@@ -45,6 +45,111 @@ ZWAVE_OPTIONS_FILE = Path(
     )
 )
 USER_METADATA_FILE = Path("/opt/xthings-station/data/zwave/user-metadata.json")
+
+
+AREAS_FILE = Path("/opt/xthings-station/data/areas.json")
+DEFAULT_AREAS = ["Living Room", "Main Entrance", "Bedroom Wing", "Back Garden", "Laundry", "Unassigned"]
+
+
+def read_area_store() -> dict:
+    try:
+        data = json.loads(AREAS_FILE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        data = {}
+    areas = []
+    for name in data.get("areas") if isinstance(data.get("areas"), list) else []:
+        text = str(name).strip()[:80]
+        if text and text not in areas:
+            areas.append(text)
+    if not areas:
+        areas = list(DEFAULT_AREAS)
+    elif "Unassigned" not in areas:
+        areas.append("Unassigned")
+    assignments = {}
+    raw_assignments = data.get("assignments") if isinstance(data.get("assignments"), dict) else {}
+    for key, value in raw_assignments.items():
+        area = str(value).strip()
+        if area in areas:
+            assignments[str(key)] = area
+    return {"areas": areas, "assignments": assignments}
+
+
+def write_area_store(store: dict) -> None:
+    AREAS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    AREAS_FILE.write_text(json.dumps(store, ensure_ascii=False), encoding="utf-8")
+
+
+def device_area(device_id: str, fallback: str = "") -> str:
+    store = read_area_store()
+    assigned = store["assignments"].get(device_id)
+    if assigned:
+        return assigned
+    fallback = str(fallback or "").strip()
+    return fallback if fallback in store["areas"] else "Unassigned"
+
+
+def clean_area_name(value: object) -> str:
+    name = str(value or "").strip()
+    if not name or len(name) > 80:
+        raise ValueError("Area name must be 1 to 80 characters")
+    return name
+
+
+def add_station_area(name: object) -> dict:
+    store = read_area_store()
+    area = clean_area_name(name)
+    if area not in store["areas"]:
+        if store["areas"] and store["areas"][-1] == "Unassigned":
+            store["areas"].insert(-1, area)
+        else:
+            store["areas"].append(area)
+        write_area_store(store)
+    return {"areas": store["areas"]}
+
+
+def rename_station_area(previous: object, name: object) -> dict:
+    store = read_area_store()
+    source = clean_area_name(previous)
+    target = clean_area_name(name)
+    if source == "Unassigned":
+        raise ValueError("Unassigned cannot be renamed")
+    if source not in store["areas"]:
+        raise ValueError("Area not found")
+    if target != source:
+        if target in store["areas"]:
+            raise ValueError("Area already exists")
+        store["areas"] = [target if item == source else item for item in store["areas"]]
+        store["assignments"] = {key: target if value == source else value for key, value in store["assignments"].items()}
+        write_area_store(store)
+    return {"areas": store["areas"]}
+
+
+def delete_station_area(name: object) -> dict:
+    store = read_area_store()
+    area = clean_area_name(name)
+    if area == "Unassigned":
+        raise ValueError("Unassigned cannot be removed")
+    if area not in store["areas"]:
+        raise ValueError("Area not found")
+    store["areas"] = [item for item in store["areas"] if item != area]
+    store["assignments"] = {key: value for key, value in store["assignments"].items() if value != area}
+    write_area_store(store)
+    return {"areas": store["areas"]}
+
+
+def assign_device_area(device_id: str, area: object) -> dict:
+    store = read_area_store()
+    name = clean_area_name(area)
+    if name not in store["areas"]:
+        raise ValueError("Choose an existing area")
+    if name == "Unassigned":
+        store["assignments"].pop(device_id, None)
+    else:
+        store["assignments"][device_id] = name
+    write_area_store(store)
+    return {"id": device_id, "area": name, "areas": store["areas"]}
+
+
 DIAGNOSTIC_EVENT_FILE = Path("/opt/xthings-station/data/zwave/notification-diagnostic.jsonl")
 _fingerprint_learn = {}
 DEVICE_LOG_FILE = Path(
@@ -2139,6 +2244,26 @@ def delete_lock_user(node_id: int, user_id: int, command_classes: list[str]) -> 
     return {"user_id": user_id, "status": result.get("result", result.get("status", "deleted"))}
 
 
+
+def set_node_device_info(node_id: int, payload: dict) -> dict:
+    if "name" not in payload and "area" not in payload:
+        raise ValueError("Device name or area is required")
+    result = {"node_id": node_id}
+    if "name" in payload:
+        name = str(payload.get("name") or "").strip()
+        if not name or len(name) > 80:
+            raise ValueError("Device name must be 1 to 80 characters")
+        zwave_command("node.set_name", {"nodeId": node_id, "name": name, "updateCC": False}, timeout=15)
+        result["name"] = name
+    if "area" in payload:
+        area = str(payload.get("area") or "").strip()
+        if len(area) > 80:
+            raise ValueError("Device area must be 80 characters or less")
+        zwave_command("node.set_location", {"nodeId": node_id, "location": area, "updateCC": False}, timeout=15)
+        result["area"] = area or "Unassigned"
+    return result
+
+
 def set_zwave_configuration(node_id: int, parameter: object, value: object, readings: list[dict] | None = None, property_key: object = None) -> dict:
     try:
         parameter_id = int(parameter)
@@ -2366,7 +2491,7 @@ def zwave_network_state() -> dict | None:
                 )
             )
             display_name = str(node.get("name") or "").strip()
-            area = str(node.get("location") or "").strip() or "Unassigned"
+            area = device_area(f"zwave-node-{node_id}", str(node.get("location") or "").strip())
             if not online:
                 access_note = (
                     "Node is not responding. Wake the device or check power and range. "
@@ -2559,6 +2684,7 @@ def summary() -> dict:
             },
         },
         "devices": devices,
+        "areas": read_area_store()["areas"],
         "counts": {
             "devices": len(devices),
             "online": online,
@@ -2721,6 +2847,30 @@ class Handler(SimpleHTTPRequestHandler):
             payload = self.read_json_body()
         except (ValueError, json.JSONDecodeError) as error:
             self.send_error_json(HTTPStatus.BAD_REQUEST, str(error))
+            return
+        if path == "/api/station/areas":
+            try:
+                self.send_json(add_station_area(payload.get("name")))
+            except ValueError as error:
+                self.send_error_json(HTTPStatus.BAD_REQUEST, str(error))
+            return
+        if path == "/api/station/areas/rename":
+            try:
+                self.send_json(rename_station_area(payload.get("from"), payload.get("to")))
+            except ValueError as error:
+                self.send_error_json(HTTPStatus.BAD_REQUEST, str(error))
+            return
+        if path == "/api/station/areas/delete":
+            try:
+                self.send_json(delete_station_area(payload.get("name")))
+            except ValueError as error:
+                self.send_error_json(HTTPStatus.BAD_REQUEST, str(error))
+            return
+        if match := re.fullmatch(r"/api/station/devices/([^/]+)/area", path):
+            try:
+                self.send_json(assign_device_area(urllib.parse.unquote(match.group(1)), payload.get("area")))
+            except ValueError as error:
+                self.send_error_json(HTTPStatus.BAD_REQUEST, str(error))
             return
         if path == "/api/station/system/zwave-js-server/restart":
             try:
@@ -2925,6 +3075,24 @@ class Handler(SimpleHTTPRequestHandler):
                 self.log_error("update user state failed: %s", error)
             else:
                 self.send_json(result, HTTPStatus.ACCEPTED)
+            return
+        if match := re.fullmatch(r"/api/station/zwave/node/(\d+)/info", path):
+            node_id = int(match.group(1))
+            try:
+                network = zwave_network_state() or {}
+                device = next((item for item in network.get("devices", []) if item.get("node_id") == node_id), None)
+                if device is None:
+                    self.send_error_json(HTTPStatus.NOT_FOUND, "Z-Wave node not found")
+                    return
+                result = set_node_device_info(node_id, payload)
+                self.send_json(result, HTTPStatus.ACCEPTED)
+            except ValueError as error:
+                self.send_error_json(HTTPStatus.BAD_REQUEST, str(error))
+            except RuntimeError as error:
+                self.send_error_json(HTTPStatus.BAD_GATEWAY, str(error))
+            except Exception as error:
+                self.send_error_json(HTTPStatus.BAD_GATEWAY, "Unable to update device info")
+                self.log_error("update device info failed: %s", error)
             return
         if match := re.fullmatch(r"/api/station/zwave/node/(\d+)/configuration", path):
             node_id = int(match.group(1))
