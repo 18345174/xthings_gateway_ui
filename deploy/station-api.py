@@ -53,6 +53,7 @@ DEVICE_LOG_FILE = Path(
         "/opt/xthings-station/data/zwave/device-log.jsonl",
     )
 )
+ZWAVE_CACHE_DIR = Path(os.getenv("STATION_ZWAVE_CACHE_DIR", "/opt/gateway-runtime/cache"))
 S2_KEY_NAMES = ("S2_AccessControl", "S2_Authenticated", "S2_Unauthenticated")
 UI_DIR = Path(os.getenv("STATION_UI_DIR", "/opt/xthings-station/station-ui"))
 ENV_FILE = Path(
@@ -559,7 +560,11 @@ class ZwaveInclusionJob:
                 elif event == "node removed":
                     node = message.get("node") or {}
                     removed_node_id = node.get("nodeId") or node.get("id") or self.node_id
-                    if isinstance(removed_node_id, int):
+                    try:
+                        removed_node_id = int(removed_node_id)
+                    except (TypeError, ValueError):
+                        removed_node_id = 0
+                    if removed_node_id > 1:
                         clear_removed_node_data(removed_node_id)
                     self._update(
                         status="completed",
@@ -1254,10 +1259,70 @@ ACCESS_CONTROL_EVENTS = {
 }
 
 
+def _cache_entry_matches_node(item: dict, node_id: int) -> bool:
+    if item.get("node_id") == node_id:
+        return True
+    key = item.get("k")
+    prefix = f"node.{node_id}."
+    if isinstance(key, str):
+        return key == f"node.{node_id}" or key.startswith(prefix)
+    return isinstance(key, dict) and key.get("nodeId") == node_id
+
+
+def _rewrite_jsonl_without_node(path: Path, node_id: int) -> None:
+    if not path.is_file():
+        return
+    kept = []
+    changed = False
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError:
+            kept.append(line)
+            continue
+        if isinstance(item, dict) and _cache_entry_matches_node(item, node_id):
+            changed = True
+            continue
+        kept.append(line)
+    if not changed:
+        return
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text("\n".join(kept) + ("\n" if kept else ""), encoding="utf-8")
+    temporary.replace(path)
+
+
+def _purge_node_cache(node_id: int) -> None:
+    if not ZWAVE_CACHE_DIR.is_dir():
+        return
+    for path in ZWAVE_CACHE_DIR.glob("*.jsonl"):
+        lock_dir = path.with_name(path.name + ".lock")
+        acquired = False
+        for _ in range(8):
+            try:
+                lock_dir.mkdir()
+                acquired = True
+                break
+            except FileExistsError:
+                time.sleep(0.05)
+        if not acquired:
+            continue
+        try:
+            _rewrite_jsonl_without_node(path, node_id)
+        finally:
+            try:
+                lock_dir.rmdir()
+            except OSError:
+                pass
+
+
 def clear_removed_node_data(node_id: int) -> None:
-    """Remove Station-owned history and credential metadata after Z-Wave exclusion."""
+    """Remove Station-owned logs, configuration, and user data after Z-Wave exclusion."""
+    if not isinstance(node_id, int) or node_id <= 1:
+        return
     _pending_credential_usage.pop(node_id, None)
     _fingerprint_learn.pop(node_id, None)
+    _reported_lock.pop(node_id, None)
+    _command_until.pop(node_id, None)
     try:
         data = json.loads(USER_METADATA_FILE.read_text(encoding="utf-8"))
         if isinstance(data, dict) and str(node_id) in data:
@@ -1265,18 +1330,13 @@ def clear_removed_node_data(node_id: int) -> None:
             USER_METADATA_FILE.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     except (OSError, json.JSONDecodeError):
         pass
+    for path in (DEVICE_LOG_FILE, DIAGNOSTIC_EVENT_FILE):
+        try:
+            _rewrite_jsonl_without_node(path, node_id)
+        except OSError:
+            pass
     try:
-        if DEVICE_LOG_FILE.exists():
-            kept = []
-            for line in DEVICE_LOG_FILE.read_text(encoding="utf-8").splitlines():
-                try:
-                    entry = json.loads(line)
-                except (TypeError, ValueError, json.JSONDecodeError):
-                    kept.append(line)
-                    continue
-                if not isinstance(entry, dict) or entry.get("node_id") != node_id:
-                    kept.append(line)
-            DEVICE_LOG_FILE.write_text("\n".join(kept) + ("\n" if kept else ""), encoding="utf-8")
+        _purge_node_cache(node_id)
     except OSError:
         pass
 
