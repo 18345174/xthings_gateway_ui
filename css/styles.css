@@ -38,7 +38,7 @@ body { letter-spacing: 0; }
 .station-picker-button strong, .station-picker-button small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .station-picker-button strong { font-size: 12px; }
 .station-picker-button small { margin-top: 3px; color: var(--muted); font-size: 10px; }
-.station-avatar { width: 28px; height: 28px; flex: 0 0 28px; display: block; overflow: hidden; border-radius: 8px; background-color: #e6effd; background-image: url('./assets/xthings-logo.svg'); background-repeat: no-repeat; background-position: left center; background-size: 147px 43.5px; }
+.station-avatar { width: 28px; height: 28px; flex: 0 0 28px; display: block; overflow: hidden; border-radius: 8px; background-color: #e6effd; background-image: url('../assets/xthings-logo.svg'); background-repeat: no-repeat; background-position: left center; background-size: 147px 43.5px; }
 .chevron { color: var(--faint); margin-left: auto; font-size: 15px; }
 .station-connection { margin: 9px 2px 0; color: var(--muted); font-size: 10px; display: flex; align-items: center; gap: 6px; }
 .status-dot, .station-connection i, .topbar-status i, .live-session i, .banner-status i, .setting-status i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--success); box-shadow: 0 0 0 3px rgba(22,128,60,.11); }

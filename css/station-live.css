@@ -1569,7 +1569,7 @@ textarea:focus-visible {
 .station-picker-button .station-avatar,
 .station-menu-button .mini-brand-mark {
   background-color: var(--primary) !important;
-  background-image: url('./assets/xthings-logo.svg') !important;
+  background-image: url('../assets/xthings-logo.svg') !important;
   background-repeat: no-repeat !important;
   background-position: left center !important;
   background-size: 147px 43.5px !important;
@@ -1644,7 +1644,7 @@ body {
 }
 .station-picker-button .station-avatar {
   background-color: rgba(var(--minimal-blue), 0.1) !important;
-  background-image: url('./assets/xthings-logo.svg') !important;
+  background-image: url('../assets/xthings-logo.svg') !important;
   background-repeat: no-repeat !important;
   background-position: left center !important;
   background-size: 147px 43.5px !important;
@@ -2542,7 +2542,7 @@ body.nav-open .sidebar-scrim {
   font-weight: 700;
   line-height: 1;
 }
-.mini-brand-mark { display: block; overflow: hidden; background-image: url('./assets/xthings-logo.svg'); background-repeat: no-repeat; background-position: left center; background-size: 158px 47px; }
+.mini-brand-mark { display: block; overflow: hidden; background-image: url('../assets/xthings-logo.svg'); background-repeat: no-repeat; background-position: left center; background-size: 158px 47px; }
 
 .station-menu-copy {
   min-width: 0;

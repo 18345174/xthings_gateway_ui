@@ -2504,6 +2504,19 @@ class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(UI_DIR), **kwargs)
 
+    def translate_path(self, path: str) -> str:
+        clean = urllib.parse.urlsplit(path).path
+        pages = {
+            "/": UI_DIR / "html" / "index.html",
+            "/index.html": UI_DIR / "html" / "index.html",
+            "/classic.html": UI_DIR / "html" / "classic.html",
+            "/zwave-console.html": UI_DIR / "html" / "zwave-console.html",
+        }
+        target = pages.get(clean)
+        if target is not None:
+            return str(target)
+        return super().translate_path(path)
+
     def log_message(self, fmt: str, *args) -> None:
         print(f"{self.address_string()} [{self.log_date_time_string()}] {fmt % args}")
 
