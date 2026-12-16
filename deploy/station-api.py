@@ -1931,44 +1931,97 @@ def watch_lock_notifications() -> None:
                     pass
 
 
-def read_device_log(node_id: int) -> list[dict]:
+VISIBLE_DEVICE_LOG_KINDS = {"lock", "unlock", "alert", "notice", "fingerprint_add", "fingerprint_delete"}
+
+
+def visible_device_log_entry(item: dict) -> dict | None:
+    message = item.get("message")
+    if not isinstance(message, str) or not message.strip():
+        return None
+    kind = item.get("kind") if isinstance(item.get("kind"), str) else "event"
+    if kind not in VISIBLE_DEVICE_LOG_KINDS:
+        return None
+    stored_method = item.get("operation_method") or ""
+    if stored_method == "Credential" and "Credential " in message:
+        stored_method = "Keypad"
+    if not stored_method:
+        if "RF lock operation" in message or "RF unlock operation" in message:
+            stored_method = "RF"
+        elif "Keypad lock operation" in message or "Keypad unlock operation" in message:
+            stored_method = "Keypad"
+        elif "Manual lock operation" in message or "Manual unlock operation" in message:
+            stored_method = "Manual"
+        elif "Auto lock" in message:
+            stored_method = "Auto Lock"
+    user_id = item.get("user_id")
+    return {
+        "time": item.get("time"),
+        "kind": kind,
+        "message": message[:180],
+        "operation_method": stored_method,
+        "user_id": user_id if isinstance(user_id, int) else None,
+        "user_name": item.get("user_name") if isinstance(item.get("user_name"), str) else "",
+    }
+
+
+def iter_device_log():
     if not DEVICE_LOG_FILE.exists():
-        return []
-    entries: list[dict] = []
-    visible_kinds = {"lock", "unlock", "alert", "notice", "fingerprint_add", "fingerprint_delete"}
+        return
     for line in DEVICE_LOG_FILE.read_text(encoding="utf-8").splitlines():
         try:
             item = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if item.get("node_id") != node_id or not isinstance(item.get("message"), str):
+        if isinstance(item, dict):
+            yield item
+
+
+def read_device_log(node_id: int) -> list[dict]:
+    entries = []
+    for item in iter_device_log():
+        if item.get("node_id") != node_id:
             continue
-        kind = item.get("kind") if isinstance(item.get("kind"), str) else "event"
-        if kind not in visible_kinds:
-            continue
-        stored_method = item.get("operation_method") or ""
-        if stored_method == "Credential" and "Credential " in item["message"]:
-            stored_method = "Keypad"
-        if not stored_method:
-            if "RF lock operation" in item["message"] or "RF unlock operation" in item["message"]:
-                stored_method = "RF"
-            elif "Keypad lock operation" in item["message"] or "Keypad unlock operation" in item["message"]:
-                stored_method = "Keypad"
-            elif "Manual lock operation" in item["message"] or "Manual unlock operation" in item["message"]:
-                stored_method = "Manual"
-            elif "Auto lock" in item["message"]:
-                stored_method = "Auto Lock"
-        entries.append(
-            {
-                "time": item.get("time"),
-                "kind": kind,
-                "message": item["message"][:180],
-                "operation_method": stored_method,
-                "user_id": item.get("user_id"),
-                "user_name": item.get("user_name") or "",
-            }
-        )
+        entry = visible_device_log_entry(item)
+        if entry:
+            entries.append(entry)
     return entries[-40:]
+
+
+def activity_events(devices: list[dict]) -> list[dict]:
+    """Recent activity for every current device, using the same log the device page shows."""
+    by_node = {
+        device.get("node_id"): device
+        for device in devices
+        if isinstance(device.get("node_id"), int)
+    }
+    grouped: dict[int, list[dict]] = {node_id: [] for node_id in by_node}
+    for item in iter_device_log():
+        node_id = item.get("node_id")
+        if node_id not in grouped:
+            continue
+        entry = visible_device_log_entry(item)
+        if entry:
+            grouped[node_id].append(entry)
+    merged = []
+    for node_id, entries in grouped.items():
+        device = by_node[node_id]
+        for entry in entries[-40:]:
+            merged.append(
+                {
+                    "time": entry["time"],
+                    "node_id": node_id,
+                    "device_id": device.get("id") or f"zwave-node-{node_id}",
+                    "device_name": device.get("name") or f"Node {node_id}",
+                    "area": device.get("area") or "",
+                    "control_type": device.get("control_type") or "",
+                    "kind": entry["kind"],
+                    "message": entry["message"],
+                    "operation_method": entry["operation_method"],
+                    "user_name": entry["user_name"],
+                }
+            )
+    merged.sort(key=lambda entry: entry.get("time") or "", reverse=True)
+    return merged
 
 
 def access_control_command(node_id: int, command: str, payload: dict | None = None, timeout: int = 30) -> dict:
@@ -3056,6 +3109,7 @@ def summary() -> dict:
             "online": online,
             "areas": len({device["area"] for device in devices}),
         },
+        "activity_events": activity_events(devices),
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
     }
 

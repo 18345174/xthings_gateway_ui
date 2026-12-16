@@ -4,11 +4,58 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Xthings Station · Cloud control center</title>
-    <link rel="stylesheet" href="/css/styles.css?v=20261216-align-add" />
-    <link rel="stylesheet" href="/css/station-live.css?v=20261216-room-edit" />
+    <link rel="stylesheet" href="/css/styles.css?v=20261216-nav-icons" />
+    <link rel="stylesheet" href="/css/station-live.css?v=20261216-activity-scroll" />
     <link rel="stylesheet" href="/css/dashboard.css?v=20261214-weather-fx" />
   </head>
   <body>
+    <svg class="nav-sprite" aria-hidden="true" focusable="false" width="0" height="0">
+      <defs>
+        <symbol id="nav-home" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
+          <polyline points="9 22 9 12 15 12 15 22"/>
+        </symbol>
+        <symbol id="nav-dashboard" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <rect width="7" height="7" x="3" y="3" rx="1.5"/>
+          <rect width="7" height="7" x="14" y="3" rx="1.5"/>
+          <rect width="7" height="7" x="14" y="14" rx="1.5"/>
+          <rect width="7" height="7" x="3" y="14" rx="1.5"/>
+        </symbol>
+        <symbol id="nav-activity" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M22 12h-4l-3 9L9 3l-3 9H2"/>
+        </symbol>
+        <symbol id="nav-devices" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <rect width="16" height="16" x="4" y="4" rx="2"/>
+          <rect width="6" height="6" x="9" y="9" rx="1"/>
+          <path d="M15 2v2M15 20v2M2 15h2M2 9h2M20 15h2M20 9h2M9 2v2M9 20v2"/>
+        </symbol>
+        <symbol id="nav-automations" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M13 2 4.2 13.2h6.3L9.2 22 19.8 10.2h-6.4L13 2z"/>
+        </symbol>
+        <symbol id="nav-cameras" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <path d="m16 13 5.2 3.5a.5.5 0 0 0 .8-.4V7.9a.5.5 0 0 0-.75-.43L16 10.5"/>
+          <rect x="2" y="6" width="14" height="12" rx="2"/>
+        </symbol>
+        <symbol id="nav-playback" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 12a9 9 0 1 0 3-6.7L3 8"/>
+          <path d="M3 3v5h5"/>
+          <path d="M12 7v5l4 2"/>
+        </symbol>
+        <symbol id="nav-settings" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/>
+          <circle cx="12" cy="12" r="3"/>
+        </symbol>
+        <symbol id="nav-account" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/>
+          <circle cx="12" cy="7" r="4"/>
+        </symbol>
+        <symbol id="nav-more" viewBox="0 0 24 24">
+          <circle cx="5" cy="12" r="1.35" fill="currentColor"/>
+          <circle cx="12" cy="12" r="1.35" fill="currentColor"/>
+          <circle cx="19" cy="12" r="1.35" fill="currentColor"/>
+        </symbol>
+      </defs>
+    </svg>
     <div class="app-shell" id="appShell">
       <aside class="sidebar" id="sidebar">
         <button class="sidebar-close" id="closeTabletNav" type="button" aria-label="Close navigation">×</button>
@@ -29,17 +76,17 @@
 
         <nav class="side-nav" aria-label="Station navigation">
           <p class="nav-label">WORKSPACE</p>
-          <button class="nav-item active" data-view="overview"><span class="nav-icon">⌂</span><span>Home</span></button>
-            <button class="nav-item" data-view="dashboard"><span class="nav-icon">▦</span><span>Dashboard</span></button>
-          <button class="nav-item" data-view="activity"><span class="nav-icon">◴</span><span>Activity</span><b class="alert-count">7</b></button>
-          <button class="nav-item" data-view="devices"><span class="nav-icon">◈</span><span>Devices</span><b>24</b></button>
-          <button class="nav-item" data-view="automations"><span class="nav-icon">⌘</span><span>Automations</span><b>5</b></button>
+          <button class="nav-item active" data-view="overview"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-home"/></svg></span><span>Home</span></button>
+            <button class="nav-item" data-view="dashboard"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-dashboard"/></svg></span><span>Dashboard</span></button>
+          <button class="nav-item" data-view="activity"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-activity"/></svg></span><span>Activity</span></button>
+          <button class="nav-item" data-view="devices"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-devices"/></svg></span><span>Devices</span></button>
+          <button class="nav-item" data-view="automations"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-automations"/></svg></span><span>Automations</span></button>
           <p class="nav-label nav-label-spaced">MEDIA</p>
-          <button class="nav-item" data-view="live"><span class="nav-icon">◉</span><span>Live view</span><b class="live-badge">LIVE</b></button>
-          <button class="nav-item" data-view="playback"><span class="nav-icon">◷</span><span>Playback</span></button>
+          <button class="nav-item" data-view="live"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-cameras"/></svg></span><span>Live view</span><b class="live-badge">LIVE</b></button>
+          <button class="nav-item" data-view="playback"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-playback"/></svg></span><span>Playback</span></button>
           <p class="nav-label nav-label-spaced">ADMINISTRATION</p>
-          <button class="nav-item" data-view="settings"><span class="nav-icon">⚙</span><span>System settings</span></button>
-          <button class="nav-item" data-view="account"><span class="nav-icon">♙</span><span>Account & access</span></button>
+          <button class="nav-item" data-view="settings"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-settings"/></svg></span><span>System settings</span></button>
+          <button class="nav-item" data-view="account"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-account"/></svg></span><span>Account & access</span></button>
         </nav>
 
         <div class="sidebar-footer">
@@ -63,12 +110,11 @@
             <div class="breadcrumbs"><span>Xthings Cloud</span><i>/</i><strong id="breadcrumbLabel">Home</strong></div>
           </div>
           <nav class="primary-nav" aria-label="Primary navigation">
-            <button class="nav-item active" data-view="overview"><span class="nav-icon">⌂</span><span>Home</span></button>
-            <button class="nav-item" data-view="dashboard"><span class="nav-icon">▦</span><span>Dashboard</span></button>
-            <button class="nav-item" data-view="activity"><span class="nav-icon">◴</span><span>Activity</span><b class="alert-count">7</b></button>
-            <button class="nav-item" data-view="devices"><span class="nav-icon">◈</span><span>Devices</span><b>24</b></button>
-            <button class="nav-item" data-view="automations"><span class="nav-icon">⌘</span><span>Automations</span><b>5</b></button>
-            <button class="nav-item" data-view="live"><span class="nav-icon">◉</span><span>Cameras</span></button>
+            <button class="nav-item" data-view="dashboard"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-dashboard"/></svg></span><span>Dashboard</span></button>
+            <button class="nav-item" data-view="activity"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-activity"/></svg></span><span>Activity</span></button>
+            <button class="nav-item" data-view="devices"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-devices"/></svg></span><span>Devices</span></button>
+            <button class="nav-item" data-view="automations"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-automations"/></svg></span><span>Automations</span></button>
+            <button class="nav-item" data-view="live"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-cameras"/></svg></span><span>Cameras</span></button>
           </nav>
           <div class="topbar-actions">
             <button class="theme-trigger" id="themeButton" type="button" aria-haspopup="dialog">
@@ -250,12 +296,12 @@
     </div>
 
     <nav class="mobile-dock" aria-label="Mobile navigation">
-      <button class="nav-item active" data-view="overview"><span class="nav-icon">⌂</span><span>Home</span></button>
-            <button class="nav-item" data-view="dashboard"><span class="nav-icon">▦</span><span>Dashboard</span></button>
-      <button class="nav-item" data-view="activity"><span class="nav-icon">◴</span><span>Activity</span><b class="alert-count">7</b></button>
-      <button class="nav-item" data-view="devices"><span class="nav-icon">◈</span><span>Devices</span><b>24</b></button>
-      <button class="nav-item" data-view="live"><span class="nav-icon">◉</span><span>Cameras</span></button>
-      <button class="nav-item mobile-more" id="mobileMore" type="button"><span class="nav-icon">⋯</span><span>More</span></button>
+      <button class="nav-item active" data-view="overview"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-home"/></svg></span><span>Home</span></button>
+            <button class="nav-item" data-view="dashboard"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-dashboard"/></svg></span><span>Dashboard</span></button>
+      <button class="nav-item" data-view="activity"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-activity"/></svg></span><span>Activity</span></button>
+      <button class="nav-item" data-view="devices"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-devices"/></svg></span><span>Devices</span></button>
+      <button class="nav-item" data-view="live"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-cameras"/></svg></span><span>Cameras</span></button>
+      <button class="nav-item mobile-more" id="mobileMore" type="button"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-more"/></svg></span><span>More</span></button>
     </nav>
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
@@ -367,7 +413,7 @@
     <script src="/vendor/lucide.min.js?v=20261216-plain-cards"></script>
     <script src="/js/device-catalog.js?v=20261216-no-demo"></script>
     <script src="/js/app.js?v=20261216-room-count"></script>
-    <script src="/js/station-live.js?v=20261216-room-count-fix"></script>
+    <script src="/js/station-live.js?v=20261216-activity-en"></script>
     <script src="/js/dashboard.js?v=20261214-weather-fx2"></script>
   </body>
 </html>

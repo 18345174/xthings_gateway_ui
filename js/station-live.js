@@ -545,37 +545,102 @@
     }
   }
 
+
+  function activityAgeLabel(created) {
+    if (Number.isNaN(created.getTime())) return "";
+    const minutes = Math.max(0, Math.round((Date.now() - created.getTime()) / 60000));
+    if (minutes < 1) return "Just now";
+    if (minutes < 60) return minutes === 1 ? "1 minute ago" : `${minutes} minutes ago`;
+    const hours = Math.round(minutes / 60);
+    if (hours < 24) return hours === 1 ? "1 hour ago" : `${hours} hours ago`;
+    const days = Math.round(hours / 24);
+    return days === 1 ? "1 day ago" : `${days} days ago`;
+  }
+
+  function activityPresentation(event) {
+    const message = String(event.message || "");
+    const control = event.control_type || "";
+    const cleared = /cleared|restored/i.test(message);
+    const alertLike = event.kind === "alert" || (!cleared && /fail|失败|tamper|invalid code|impact detected|leak detected/i.test(`${event.kind || ""} ${message}`));
+    let type = "Devices";
+    let badge = "devices";
+    let label = control === "switch" ? "Switch" : control === "thermostat" ? "Climate" : control === "lock" ? (event.kind === "unlock" ? "Unlock" : "Lock") : "Device";
+    if (control === "sensor") {
+      type = "Sensors";
+      badge = "sensors";
+      label = "Sensor";
+    } else if (alertLike || event.kind === "fingerprint_add" || event.kind === "fingerprint_delete") {
+      type = "Security";
+      badge = "security";
+      label = event.kind === "alert" ? "Alert" : "Security";
+    }
+    const severity = !alertLike ? "none" : (event.kind === "alert" || /fail|失败|tamper/i.test(message)) ? "high" : "low";
+    const title = lockEventTitle(event);
+    const detail = [event.area, event.user_name].filter(Boolean).join(" · ");
+    return {
+      created_at: event.time,
+      type,
+      badge,
+      label,
+      risk: alertLike,
+      severity,
+      source: event.device_name || "Device",
+      title,
+      detail,
+      search: [event.device_name, event.area, title, message, event.operation_method, event.user_name, control].filter(Boolean).join(" "),
+    };
+  }
+
+  function activityFeedItems(summary) {
+    const deviceItems = (summary.activity_events || []).map(activityPresentation);
+    const vlmItems = (summary.vlm_events || []).map((event) => {
+      const level = event.risk_level || "none";
+      return {
+        created_at: event.created_at,
+        type: "Sensors",
+        badge: "sensors",
+        label: "VLM",
+        risk: level === "high" || level === "low",
+        severity: level,
+        source: event.camera || "Camera",
+        title: event.behavior || "Analyzed",
+        detail: `${event.people ?? 0} people · ${event.risk_reason || level}`,
+        search: [event.camera, event.behavior, event.risk_reason, level].filter(Boolean).join(" "),
+        snapshotUrl: event.snapshot_url,
+      };
+    });
+    return [...deviceItems, ...vlmItems].sort((a, b) => eventTime(b.created_at) - eventTime(a.created_at));
+  }
+
   function renderPocOnlyPages(summary) {
     const activity = document.querySelector("#activityStream");
     if (activity) {
-      const events = [...(summary.vlm_events || [])].sort((a, b) => eventTime(b.created_at) - eventTime(a.created_at));
-      const today = new Date().toLocaleDateString("zh-CN", { year: "numeric", month: "long", day: "numeric" });
+      const events = activityFeedItems(summary);
+      const today = new Date().toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" });
       let lastDay = "";
       const rows = events.map((event) => {
         const createdMs = eventTime(event.created_at);
         const created = new Date(createdMs || NaN);
-        const day = Number.isNaN(created.getTime()) ? "" : created.toLocaleDateString("zh-CN", { year: "numeric", month: "long", day: "numeric" });
-        const minutesAgo = Number.isNaN(created.getTime()) ? 0 : Math.max(0, Math.round((Date.now() - created.getTime()) / 60000));
-        const level = event.risk_level || "none";
-        const attention = level === "high" || level === "low";
+        const day = Number.isNaN(created.getTime()) ? "" : created.toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" });
+        const level = event.severity || "none";
         const heading = day && day !== lastDay
-          ? `<div class="stream-day"><span>${day === today ? "今天" : day}</span><b>${escapeHtml(day)}</b></div>`
+          ? `<div class="stream-day"><span>${day === today ? "Today" : day}</span><b>${escapeHtml(day)}</b></div>`
           : "";
         lastDay = day || lastDay;
         return `${heading}
-          <article class="stream-event ${attention ? "risk-event" : ""}" data-event-type="Sensors" data-event-risk="${attention ? "true" : "false"}" data-event-search="${escapeHtml(`${event.camera} ${event.behavior} ${event.risk_reason} ${level}`)}">
-            <span class="stream-time">${Number.isNaN(created.getTime()) ? "--:--" : created.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}<small>${minutesAgo === 0 ? "刚刚" : `${minutesAgo} 分钟前`}</small></span>
+          <article class="stream-event ${event.risk ? "risk-event" : ""}" data-event-type="${escapeHtml(event.type)}" data-event-risk="${event.risk ? "true" : "false"}" data-event-search="${escapeHtml(event.search)}">
+            <span class="stream-time">${Number.isNaN(created.getTime()) ? "--:--" : created.toLocaleTimeString("en-US", { hour12: false, hour: "2-digit", minute: "2-digit" })}<small>${activityAgeLabel(created)}</small></span>
             <span class="stream-line"><i class="stream-dot ${level === "high" ? "critical" : level === "low" ? "warning" : "success"}"></i></span>
             <div class="stream-event-body">
-              <div class="stream-event-heading"><span class="event-type-badge sensors">VLM</span><span class="event-source">${escapeHtml(event.camera)}</span></div>
-              <h3>${escapeHtml(event.behavior || "已分析")}</h3>
-              <p>${escapeHtml(`${event.people ?? 0} people · ${event.risk_reason || level}`)}</p>
-              ${event.snapshot_url ? `<img class="stream-event-shot" src="${escapeHtml(event.snapshot_url)}" alt="" />` : ""}
+              <div class="stream-event-heading"><span class="event-type-badge ${escapeHtml(event.badge)}">${escapeHtml(event.label)}</span><span class="event-source">${escapeHtml(event.source)}</span></div>
+              <h3>${escapeHtml(event.title)}</h3>
+              ${event.detail ? `<p>${escapeHtml(event.detail)}</p>` : ""}
+              ${event.snapshotUrl ? `<img class="stream-event-shot" src="${escapeHtml(event.snapshotUrl)}" alt="" />` : ""}
             </div>
           </article>`;
       }).join("");
-      activity.innerHTML = `${rows}<p class="activity-empty" ${events.length ? "hidden" : ""}>还没有推理事件。</p>`;
-      const attentionCount = events.filter((event) => event.risk_level === "high" || event.risk_level === "low").length;
+      activity.innerHTML = `${rows}<p class="activity-empty" ${events.length ? "hidden" : ""}>No device activity yet.</p>`;
+      const attentionCount = events.filter((event) => event.risk).length;
       document.querySelectorAll(".activity-filter").forEach((button) => {
         const count = button.querySelector("b");
         if (!count) return;
@@ -583,9 +648,9 @@
         if (button.dataset.activityFilter === "needs-attention") count.textContent = String(attentionCount);
       });
       const counts = {
-        high: events.filter((event) => event.risk_level === "high").length,
-        low: events.filter((event) => event.risk_level === "low").length,
-        none: events.filter((event) => (event.risk_level || "none") === "none").length,
+        high: events.filter((event) => event.severity === "high").length,
+        low: events.filter((event) => event.severity === "low").length,
+        none: events.filter((event) => (event.severity || "none") === "none").length,
       };
       const total = Math.max(events.length, 1);
       const sidebar = document.querySelector("#view-activity .attention-bars");
@@ -600,8 +665,8 @@
           if (bar) bar.style.width = `${Math.round((counts[key] / total) * 100)}%`;
         });
       }
-      const source = document.querySelector("#view-activity .event-sources .source-row small");
-      if (source) source.textContent = `${events.length} events · ${attentionCount} need attention`;
+      const sourceRows = document.querySelectorAll("#view-activity .event-sources .source-row small");
+      if (sourceRows[1]) sourceRows[1].textContent = `${events.length} events · ${attentionCount} need attention`;
       if (typeof applyActivityFilters === "function") applyActivityFilters();
     }
 

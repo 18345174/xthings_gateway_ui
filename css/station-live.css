@@ -5363,3 +5363,129 @@ html[data-theme="living"] {
 .area-manager-toolbar { display: flex; justify-content: flex-end; margin: 2px 0 14px; }.room-name-dialog { display: flex; flex-direction: column; gap: 14px; }.room-name-dialog h2 { margin: 0 36px 0 0; }.room-name-dialog label { display: flex; flex-direction: column; gap: 6px; color: var(--muted); font-size: 13px; font-weight: 600; }.room-name-dialog input { height: 40px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; background: #fff; color: var(--text); font-size: 15px; font-weight: 500; }.room-name-dialog .modal-actions { margin-top: 4px; }.areas-manager .area-manager-row > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 600; }.area-icon-button { width: 32px; height: 32px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 8px; background: transparent; color: #6e6e73; }.area-icon-button:hover { background: var(--surface-muted); }.area-icon-button.danger { color: #d92d20; }.area-icon-button svg { width: 16px; height: 16px; }
 .areas-manager { position: relative; padding-top: 64px; }.areas-manager h2 { margin: 0 0 8px; }.areas-manager .area-manager-toolbar { position: absolute; top: 16px; right: 52px; margin: 0; }.areas-manager #areaManagerList { border: 0; border-radius: 0; background: transparent; }.areas-manager .area-manager-row { min-height: 44px; padding: 4px 0; border: 0; border-bottom: 1px solid var(--border); background: transparent; }.areas-manager .area-manager-row:first-child { border-top: 0; }.areas-manager .area-manager-row.is-locked { min-height: 44px; padding-left: 0; }
 .areas-manager { padding-top: 27px; }.areas-manager h2 { margin: 0 32px 12px 0; }.areas-manager .area-manager-toolbar { position: static; top: auto; right: auto; display: flex; justify-content: flex-end; margin: 0 0 12px; }.areas-manager .modal-close, .room-name-dialog .modal-close { width: 28px; height: 28px; border: 0; border-radius: 0; background: transparent; }
+
+/* Shared stroke icons for the top bar, sidebar, and mobile dock. */
+.nav-sprite {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+}
+
+.nav-icon {
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 18px;
+  line-height: 0;
+}
+
+.nav-icon svg {
+  width: 16px;
+  height: 16px;
+  display: block;
+  overflow: visible;
+}
+
+.primary-nav .nav-item {
+  gap: 7px;
+}
+
+.primary-nav .nav-icon,
+.primary-nav .nav-icon svg {
+  width: 16px;
+  height: 16px;
+  flex-basis: 16px;
+}
+
+.mobile-dock .nav-item .nav-icon,
+.mobile-dock .nav-icon svg {
+  width: 18px;
+  height: 18px;
+  flex-basis: 18px;
+}
+\n
+/* Keep the Activity page at viewport height; the event list scrolls internally. */
+body:has(#view-activity.active) {
+  overflow: hidden;
+}
+
+body:has(#view-activity.active) .main-shell {
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+body:has(#view-activity.active) .content {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+#view-activity.active {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+#view-activity .page-heading,
+#view-activity .activity-toolbar {
+  flex: none;
+}
+
+#view-activity .activity-layout {
+  flex: 1 1 auto;
+  min-height: 0;
+  align-items: stretch;
+  grid-template-rows: minmax(0, 1fr);
+}
+
+#view-activity .activity-stream {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding-bottom: 8px;
+  scrollbar-width: thin;
+}
+
+#view-activity .activity-sidebar {
+  min-height: 0;
+  max-height: 100%;
+  overflow: auto;
+  align-content: start;
+  scrollbar-width: thin;
+}
+
+#view-activity .stream-event {
+  min-height: 0;
+}
+
+#view-activity .stream-day {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin-top: 0;
+  padding: 6px 0 4px;
+  background: var(--page);
+}
+
+@media (max-width: 1100px) {
+  #view-activity .activity-layout {
+    overflow: auto;
+    overscroll-behavior: contain;
+    grid-template-rows: auto auto;
+  }
+
+  #view-activity .activity-stream,
+  #view-activity .activity-sidebar {
+    overflow: visible;
+    max-height: none;
+  }
+}
