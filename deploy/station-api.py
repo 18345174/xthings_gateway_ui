@@ -1593,6 +1593,24 @@ def record_notification_diagnostic(event: dict) -> None:
         pass
 
 
+def notice_from_notification_value(args: dict) -> tuple[str, str] | None:
+    if args.get("commandClass") not in (113, "113") and args.get("commandClassName") != "Notification":
+        return None
+    names = {args.get("propertyName"), args.get("property"), args.get("propertyKeyName"), args.get("propertyKey")}
+    new_value = args.get("newValue")
+    if isinstance(new_value, dict):
+        new_value = new_value.get("value", new_value.get("event"))
+    try:
+        code = int(new_value)
+    except (TypeError, ValueError):
+        return None
+    if "Power Management" in names or "Power status" in names:
+        return ("Power on", "Power Management") if code == 1 else None
+    if "Home Security" in names:
+        return ("Tamper, invalid code", "Home Security") if code == 4 else None
+    return None
+
+
 def record_lock_notification(message: dict) -> None:
     if message.get("type") != "event":
         return
@@ -1662,6 +1680,12 @@ def record_lock_notification(message: dict) -> None:
         append_device_log(node_id, "notice", text or "Device notification", method, None)
         return
     if event.get("event") != "notification" or not is_access_control:
+        if event.get("event") in ("value updated", "value added"):
+            notice = notice_from_notification_value(args)
+            if notice:
+                text, method = notice
+                append_device_log(node_id, "notice", text, method, None)
+                return
         label = args.get("label")
         if not isinstance(label, str) or not label.strip():
             label = event.get("event") or "Device event"
