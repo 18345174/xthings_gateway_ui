@@ -225,7 +225,7 @@ html { -webkit-tap-highlight-color: transparent; }
 .tile-remove { display: none; position: absolute; top: 6px; right: 6px; z-index: 2; width: 24px; height: 24px; place-items: center; padding: 0; border: 1px solid rgba(217,45,32,.2); border-radius: 50%; background: #fff5f4; color: var(--danger); font-size: 15px; line-height: 1; }
 .overview-control-board.editing .tile-remove { display: grid; }
 
-.dashboard-picker-modal, .add-device-modal { width: min(720px, 100%); max-height: min(780px, calc(100vh - 40px)); overflow: auto; position: relative; padding: 27px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); box-shadow: 0 22px 65px rgba(15,23,42,.22); }
+.dashboard-picker-modal, .add-device-modal { width: min(720px, 100%); max-height: min(780px, calc(100vh - 40px)); overflow: auto; position: relative; padding: 27px; border: 1px solid var(--border); border-radius: 14px; background: #fff; box-shadow: 0 22px 65px rgba(15,23,42,.22); } .add-device-modal .pair-visual, .add-device-modal .wizard-note, .add-device-modal .protocol-choice, .add-device-modal .protocol-choice:hover, .add-device-modal .protocol-choice.selected { background: #fff; }
 .dashboard-picker-modal { width: min(500px,100%); }
 .dashboard-picker-modal h2, .device-wizard-header h2 { margin: 4px 0 0; font-size: 21px; line-height: 1.16; letter-spacing: -.03em; }
 .dashboard-device-list { display: grid; gap: 7px; margin: 21px 0; }
@@ -391,3 +391,4 @@ html { -webkit-tap-highlight-color: transparent; }
   .overview-device-tile:hover, .quick-card:hover, .device-card:hover { transform: none; }
   .overview-slider input { height: 36px; }
 }
+.device-page-head { display: flex; flex-direction: column; align-items: stretch; gap: 12px; margin-bottom: 16px; }.device-page-head .area-filter-row { margin-top: 0; }.device-page-head .area-manage-button { margin-left: auto; }.device-page-tools { display: flex; align-items: center; gap: 8px; }.device-page-tools .device-view-row { flex: 1; margin: 0; }.device-page-tools .heading-actions { margin-left: auto; }.add-device-button { background: #fff; color: var(--text); border-color: var(--border); box-shadow: none; }.add-device-button:hover { background: #fff; color: var(--text); border-color: var(--border-strong); }

@@ -634,7 +634,7 @@ function renderControlPanel(deviceId) {
 }
 
 function areaChoices() {
-  return window.stationAreaNames?.length ? window.stationAreaNames : ["Living Room", "Main Entrance", "Bedroom Wing", "Back Garden", "Laundry", "Unassigned"];
+  return window.stationAreaNames?.length ? window.stationAreaNames : ["Unassigned"];
 }
 
 function escapeArea(value) {

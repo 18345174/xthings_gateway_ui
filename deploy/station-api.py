@@ -48,7 +48,7 @@ USER_METADATA_FILE = Path("/opt/xthings-station/data/zwave/user-metadata.json")
 
 
 AREAS_FILE = Path("/opt/xthings-station/data/areas.json")
-DEFAULT_AREAS = ["Living Room", "Main Entrance", "Bedroom Wing", "Back Garden", "Laundry", "Unassigned"]
+DEFAULT_AREAS = ["Unassigned"]
 
 
 def read_area_store() -> dict:
