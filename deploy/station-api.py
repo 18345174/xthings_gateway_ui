@@ -1275,6 +1275,9 @@ def safe_device_reading(value: dict) -> dict | None:
         if not isinstance(result["label"], str) or not result["label"].strip():
             result["label"] = f"Parameter {parameter}"
         result["writeable"] = metadata.get("writeable") is not False
+        description = metadata.get("description") or metadata.get("info")
+        if isinstance(description, str) and description.strip():
+            result["description"] = " ".join(description.split())[:240]
         for source, target in (("min", "min"), ("max", "max"), ("step", "step"), ("default", "default")):
             candidate = metadata.get(source)
             if isinstance(candidate, (int, float)) and not isinstance(candidate, bool):

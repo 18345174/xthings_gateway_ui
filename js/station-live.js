@@ -672,6 +672,14 @@
   let openFingerprintMenu = "";
   const lockDetailCache = new Map();
 
+  function batteryIcon(level) {
+    const known = Number.isFinite(Number(level));
+    const value = known ? Math.max(0, Math.min(100, Math.round(Number(level)))) : 0;
+    const width = !known || value === 0 ? 0 : Math.max(2, Math.round(value / 100 * 14));
+    const tone = !known ? "unknown" : value <= 20 ? "low" : value <= 50 ? "mid" : "high";
+    return `<svg class="battery-icon ${tone}" viewBox="0 0 24 24" aria-hidden="true"><rect x="1.5" y="7" width="18" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"></rect><path d="M20.5 10h1.2a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1H20.5" fill="currentColor"></path>${width ? `<rect x="3.5" y="9" width="${width}" height="6" rx="1" fill="currentColor"></rect>` : ""}</svg>`;
+  }
+
   function paintLiveLockControl(detail) {
     const modal = document.getElementById("deviceControlModal");
     const content = document.getElementById("controlPanelContent");
@@ -690,14 +698,16 @@
     const unlocked = detail.lock_state === "unlocked";
     const phase = lockPhase(detail);
     const battery = Number.isFinite(Number(detail.battery)) ? `Battery ${detail.battery}%` : "Battery unavailable";
-    const nodeLabel = `Node ${String(detail.node_id).padStart(3, "0")}`;
     const title = document.getElementById("controlDeviceTitle");
     const subtitle = document.getElementById("controlDeviceSubtitle");
     const status = document.getElementById("controlStatusBar");
     if (title) title.textContent = detail.name || "Z-Wave lock";
-    if (subtitle) subtitle.textContent = `${detail.area || "Unassigned"} · ${nodeLabel}`;
+    if (subtitle) {
+      subtitle.textContent = "";
+      subtitle.hidden = true;
+    }
     if (status) {
-      status.innerHTML = `<span class="${detail.online ? "control-online" : ""}"><i></i>${escapeHtml(detail.online ? "Online" : "Offline")}</span><span>${escapeHtml(lockStateLabel(detail.lock_state))}</span><span>${escapeHtml(battery)}</span><small>${escapeHtml(nodeLabel)} · ${escapeHtml(detail.transport || "Z-Wave")}</small>`;
+      status.innerHTML = `<span class="${detail.online ? "control-online" : ""}"><i></i>${escapeHtml(detail.online ? "Online" : "Offline")}</span><span class="control-battery">${batteryIcon(detail.battery)}${escapeHtml(battery)}</span><small>${escapeHtml(detail.area || "Unassigned")}</small>`;
     }
     document.querySelectorAll("#deviceControlModal [data-control-tab]").forEach((button) => {
       button.classList.toggle("selected", button.dataset.controlTab === lockPanelView);
@@ -1279,10 +1289,56 @@
         if (lockPanelView === view) return;
         lockPanelView = view;
         modal.dataset.lockSignature = "";
+        rememberOpenLock();
         const cached = lockDetailCache.get(modal.dataset.lockDevice);
         if (cached) paintLiveLockControl(cached);
       });
     });
+    const modal = document.getElementById("deviceControlModal");
+    if (modal) {
+      new MutationObserver(() => rememberOpenLock()).observe(modal, { attributes: true, attributeFilter: ["hidden"] });
+    }
+  }
+
+  function rememberOpenLock() {
+    const modal = document.getElementById("deviceControlModal");
+    try {
+      if (!modal || modal.hidden || !modal.dataset.lockDevice) {
+        sessionStorage.removeItem("station-open-lock");
+        return;
+      }
+      sessionStorage.setItem("station-open-lock", JSON.stringify({ id: modal.dataset.lockDevice, tab: lockPanelView }));
+    } catch {
+      /* Private browsing can block session storage. */
+    }
+  }
+
+  function restoreOpenLock() {
+    if (restoreOpenLock.done) return;
+    const modal = document.getElementById("deviceControlModal");
+    if (!modal || !modal.hidden) {
+      restoreOpenLock.done = true;
+      return;
+    }
+    let saved = null;
+    try {
+      saved = JSON.parse(sessionStorage.getItem("station-open-lock") || "null");
+    } catch {
+      saved = null;
+    }
+    if (!saved?.id) {
+      restoreOpenLock.done = true;
+      return;
+    }
+    const device = state.summary?.devices.find((item) => item.id === saved.id && item.control_type === "lock");
+    if (!device) {
+      try { sessionStorage.removeItem("station-open-lock"); } catch { /* ignore */ }
+      restoreOpenLock.done = true;
+      return;
+    }
+    if (["control", "activity", "user", "info", "settings"].includes(saved.tab)) lockPanelView = saved.tab;
+    restoreOpenLock.done = true;
+    if (window.renderStationDeviceControl(device.id)) openModal("#deviceControlModal");
   }
 
 
@@ -1484,20 +1540,68 @@
     document.getElementById("controlPanelContent")?.querySelector("[data-delete-device]")?.addEventListener("click", () => openDeleteDeviceDialog(detail));
   }
 
+  function lockSettingHelp(item) {
+    const notes = [];
+    if (item.default !== null && item.default !== undefined && item.default !== "") {
+      const match = Array.isArray(item.options) ? item.options.find((option) => Number(option.value) === Number(item.default)) : null;
+      notes.push(`Default ${match ? match.label : item.default}`);
+    }
+    if (Array.isArray(item.options) && item.options.length) {
+      notes.push(`Allowed ${item.options.map((option) => `${option.value} ${option.label}`).join(", ")}`);
+    } else if (Number.isFinite(Number(item.min)) && Number.isFinite(Number(item.max))) {
+      notes.push(`Allowed ${Number(item.min)}–${Number(item.max)}`);
+    }
+    return notes.join(" · ");
+  }
+
+  function lockSettingControl(item) {
+    const value = Number(item.value);
+    const min = Number(item.min);
+    const max = Number(item.max);
+    if (min === 0 && max === 1) {
+      return `<label class="control-switch lock-setting-switch"><input data-setting-value type="checkbox" value="1"${value === 1 ? " checked" : ""}><span></span></label>`;
+    }
+    if (Array.isArray(item.options) && item.options.length) {
+      return `<select data-setting-value>${item.options.map((option) => `<option value="${Number(option.value)}"${Number(option.value) === value ? " selected" : ""}>${escapeHtml(option.label)}</option>`).join("")}</select>`;
+    }
+    if (Number.isInteger(min) && Number.isInteger(max) && max >= min && max - min <= 5) {
+      const options = [];
+      for (let option = min; option <= max; option += 1) options.push(`<option value="${option}"${option === value ? " selected" : ""}>${option}</option>`);
+      return `<select data-setting-value>${options.join("")}</select>`;
+    }
+    const minAttr = Number.isFinite(min) ? ` min="${min}"` : "";
+    const maxAttr = Number.isFinite(max) ? ` max="${max}"` : "";
+    return `<input data-setting-value type="number" inputmode="numeric" value="${Number.isFinite(value) ? value : ""}"${minAttr}${maxAttr}>`;
+  }
+
   function lockSettingsMarkup(detail) {
     const readings = lockFeatureReadings(detail, "Configuration").filter((item) => item.writeable && Number.isInteger(item.parameter));
     const rows = readings.length
       ? readings.map((item) => {
-          const value = Number(item.value);
-          const min = Number.isFinite(Number(item.min)) ? ` min="${Number(item.min)}"` : "";
-          const max = Number.isFinite(Number(item.max)) ? ` max="${Number(item.max)}"` : "";
-          const control = Number(item.min) === 0 && Number(item.max) === 1
-            ? `<select data-setting-value><option value="0"${value === 0 ? " selected" : ""}>Off</option><option value="1"${value === 1 ? " selected" : ""}>On</option></select>`
-            : `<input data-setting-value type="number" inputmode="numeric" value="${Number.isFinite(value) ? value : ""}"${min}${max}>`;
-          return `<div class="lock-setting-row" data-setting="${item.parameter}"><span>${escapeHtml(item.label || `Parameter ${item.parameter}`)}</span>${control}<button type="button" data-save-setting>Save</button></div>`;
+          const help = lockSettingHelp(item);
+          const binary = Number(item.min) === 0 && Number(item.max) === 1;
+          return `<article class="lock-setting-item" data-setting="${item.parameter}"><b class="lock-setting-id">${item.parameter}</b><div class="lock-setting-copy"><strong>${escapeHtml(item.label || `Parameter ${item.parameter}`)}</strong>${item.description ? `<p>${escapeHtml(item.description)}</p>` : ""}${help ? `<small>${escapeHtml(help)}</small>` : ""}</div><div class="lock-setting-control">${lockSettingControl(item)}${binary ? "" : `<button type="button" data-save-setting>Save</button>`}</div></article>`;
         }).join("")
       : `<div class="lock-user-empty">This device does not expose configuration settings</div>`;
     return `<section class="control-card lock-user-card"><div class="control-card-heading"><div><h3>Configuration</h3></div></div><div class="lock-detail-scroll">${rows}</div></section>`;
+  }
+
+  async function saveLockSetting(detail, row, field) {
+    const parameter = Number(row?.dataset.setting);
+    const value = field?.type === "checkbox" ? (field.checked ? 1 : 0) : Number(field?.value);
+    if (!Number.isInteger(parameter) || !Number.isInteger(value)) throw new Error("Enter a whole number");
+    const response = await fetch(`/api/station/zwave/node/${detail.node_id}/configuration`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      cache: "no-store",
+      body: JSON.stringify({ parameter, value }),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload.error || payload.message || "Unable to save setting");
+    showPocNotice("Setting saved");
+    const modal = document.getElementById("deviceControlModal");
+    if (modal) modal.dataset.lockSignature = "";
+    await refreshLiveLockDetail(detail.id, detail.node_id);
   }
 
   function bindLockSettings(detail) {
@@ -1505,29 +1609,27 @@
     content?.querySelectorAll("[data-save-setting]").forEach((button) => {
       button.addEventListener("click", async () => {
         const row = button.closest("[data-setting]");
-        const parameter = Number(row?.dataset.setting);
-        const value = Number(row?.querySelector("[data-setting-value]")?.value);
-        if (!Number.isInteger(parameter) || !Number.isInteger(value)) {
-          showPocNotice("Enter a whole number");
-          return;
-        }
+        const field = row?.querySelector("[data-setting-value]");
         button.disabled = true;
         try {
-          const response = await fetch(`/api/station/zwave/node/${detail.node_id}/configuration`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            cache: "no-store",
-            body: JSON.stringify({ parameter, value }),
-          });
-          const payload = await response.json().catch(() => ({}));
-          if (!response.ok) throw new Error(payload.error || payload.message || "Unable to save setting");
-          showPocNotice("Setting saved");
-          const modal = document.getElementById("deviceControlModal");
-          if (modal) modal.dataset.lockSignature = "";
-          await refreshLiveLockDetail(detail.id, detail.node_id);
+          await saveLockSetting(detail, row, field);
         } catch (error) {
           button.disabled = false;
           showPocNotice(error.message || "Unable to save setting");
+        }
+      });
+    });
+    content?.querySelectorAll(".lock-setting-switch input").forEach((field) => {
+      field.addEventListener("change", async () => {
+        const previous = !field.checked;
+        field.disabled = true;
+        try {
+          await saveLockSetting(detail, field.closest("[data-setting]"), field);
+        } catch (error) {
+          field.checked = previous;
+          showPocNotice(error.message || "Unable to save setting");
+        } finally {
+          if (field.isConnected) field.disabled = false;
         }
       });
     });
@@ -1672,6 +1774,7 @@
       renderLive(state.summary);
       renderSettings(state.summary);
       renderPocOnlyPages(state.summary);
+      restoreOpenLock();
       const modal = document.getElementById("deviceControlModal");
       const lockId = modal && !modal.hidden ? modal.dataset.lockDevice : "";
       const openLock = lockId && state.summary.devices.find((item) => item.id === lockId && item.control_type === "lock");
