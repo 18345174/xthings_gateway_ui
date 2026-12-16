@@ -2038,6 +2038,58 @@ def add_lock_user(node_id: int, payload: dict, command_classes: list[str]) -> di
     return {"user_id": user_id, "name": name, "method": method, "active": True}
 
 
+def update_lock_user(node_id: int, user_id: int, payload: dict, command_classes: list[str]) -> dict:
+    name = str(payload.get("name", "")).strip()
+    pin = str(payload.get("pin", ""))
+    active = bool(payload.get("active", True))
+    if not name or len(name) > 32:
+        raise ValueError("User name must be 1 to 32 characters")
+    if not re.fullmatch(r"[0-9]{4,10}", pin):
+        raise ValueError("PIN must contain 4 to 10 digits")
+    if not isinstance(user_id, int) or not 1 <= user_id <= 250:
+        raise ValueError("User slot must be between 1 and 250")
+    method = _user_method(command_classes)
+    if method == "unsupported":
+        raise RuntimeError("This lock does not expose a supported user management command class")
+    if method == "credential":
+        access_control_command(node_id, "set_user", {"userId": user_id, "options": {"active": active, "userType": 0, "userName": name, "credentialRule": 1}}, timeout=30)
+        access_control_command(node_id, "set_credential", {"userId": user_id, "credentialType": 1, "credentialSlot": user_id, "data": pin}, timeout=30)
+        cache_single_credential(node_id, user_id, name)
+    else:
+        zwave_command("node.set_value", {"nodeId": node_id, "valueId": {"commandClass": 99, "endpoint": 0, "property": "userCode", "propertyKey": user_id}, "value": pin}, timeout=30)
+    metadata = read_user_metadata(node_id)
+    metadata[str(user_id)] = {"name": name, "pin": pin}
+    try:
+        save_node_user_metadata(node_id, metadata)
+    except OSError:
+        pass
+    return {"user_id": user_id, "name": name, "active": active, "method": method}
+
+
+def delete_lock_user(node_id: int, user_id: int, command_classes: list[str]) -> dict:
+    if not isinstance(user_id, int) or not 1 <= user_id <= 250:
+        raise ValueError("User slot must be between 1 and 250")
+    method = _user_method(command_classes)
+    if method != "credential":
+        raise RuntimeError("This lock does not expose User Credential user removal")
+    result = access_control_command(node_id, "delete_user", {"userId": user_id}, timeout=30)
+    metadata = read_user_metadata(node_id)
+    metadata.pop(str(user_id), None)
+    credentials = metadata.get("_credentials")
+    if isinstance(credentials, dict):
+        for key, value in list(credentials.items()):
+            if isinstance(value, dict) and value.get("user_id") == user_id:
+                credentials.pop(key, None)
+    try:
+        save_node_user_metadata(node_id, metadata)
+    except OSError:
+        pass
+    learning = _fingerprint_learn.get(node_id)
+    if isinstance(learning, dict) and learning.get("user_id") == user_id:
+        _fingerprint_learn.pop(node_id, None)
+    return {"user_id": user_id, "status": result.get("result", result.get("status", "deleted"))}
+
+
 def set_zwave_configuration(node_id: int, parameter: object, value: object, readings: list[dict] | None = None, property_key: object = None) -> dict:
     try:
         parameter_id = int(parameter)
@@ -2764,6 +2816,44 @@ class Handler(SimpleHTTPRequestHandler):
                 self.log_error("delete fingerprint failed: %s", error)
             else:
                 self.send_json(result, HTTPStatus.ACCEPTED)
+            return
+        if match := re.fullmatch(r"/api/station/zwave/node/(\d+)/users/(\d+)/delete", path):
+            node_id = int(match.group(1))
+            user_id = int(match.group(2))
+            try:
+                network = zwave_network_state() or {}
+                device = next((item for item in network.get("devices", []) if item.get("node_id") == node_id), None)
+                if device is None:
+                    self.send_error_json(HTTPStatus.NOT_FOUND, "Z-Wave node not found")
+                    return
+                result = delete_lock_user(node_id, user_id, device.get("command_classes") or [])
+                self.send_json(result, HTTPStatus.ACCEPTED)
+            except ValueError as error:
+                self.send_error_json(HTTPStatus.BAD_REQUEST, str(error))
+            except RuntimeError as error:
+                self.send_error_json(HTTPStatus.BAD_GATEWAY, str(error))
+            except Exception as error:
+                self.send_error_json(HTTPStatus.BAD_GATEWAY, "Unable to delete user")
+                self.log_error("delete user failed: %s", error)
+            return
+        if match := re.fullmatch(r"/api/station/zwave/node/(\d+)/users/(\d+)", path):
+            node_id = int(match.group(1))
+            user_id = int(match.group(2))
+            try:
+                network = zwave_network_state() or {}
+                device = next((item for item in network.get("devices", []) if item.get("node_id") == node_id), None)
+                if device is None:
+                    self.send_error_json(HTTPStatus.NOT_FOUND, "Z-Wave node not found")
+                    return
+                result = update_lock_user(node_id, user_id, payload, device.get("command_classes") or [])
+                self.send_json(result, HTTPStatus.ACCEPTED)
+            except ValueError as error:
+                self.send_error_json(HTTPStatus.BAD_REQUEST, str(error))
+            except RuntimeError as error:
+                self.send_error_json(HTTPStatus.BAD_GATEWAY, str(error))
+            except Exception as error:
+                self.send_error_json(HTTPStatus.BAD_GATEWAY, "Unable to update user")
+                self.log_error("update user failed: %s", error)
             return
         if match := re.fullmatch(r"/api/station/zwave/node/(\d+)/users/(\d+)/state", path):
             node_id = int(match.group(1))

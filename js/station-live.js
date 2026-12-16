@@ -668,6 +668,7 @@
   let fingerprintCancelUntil = 0;
   const revealedPins = new Set();
   const pendingUserState = new Set();
+  const pendingUserDelete = new Set();
   let openFingerprintMenu = "";
   const lockDetailCache = new Map();
 
@@ -786,12 +787,19 @@
       : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z"></path><circle cx="12" cy="12" r="3"></circle></svg>`;
   }
 
+  function userActionIcon(kind) {
+    if (kind === "edit") return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"></path></svg>`;
+    if (kind === "enable") return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="m9 12 2 2 4-4"></path></svg>`;
+    if (kind === "delete") return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"></path><path d="M8 6V4h8v2"></path><path d="M19 6l-1 14H6L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path></svg>`;
+    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="m4.9 4.9 14.2 14.2"></path></svg>`;
+  }
+
   function lockUserMarkup(detail) {
     const users = (Array.isArray(detail.users) ? detail.users : []).slice().sort((a, b) => Number(a.user_id) - Number(b.user_id));
     const fingerprints = Array.isArray(detail.fingerprints) ? detail.fingerprints : [];
     const captureBusy = fingerprintCapture && fingerprintCapture.phase !== "failed" && fingerprintCapture.phase !== "completed";
     const rows = users.length
-      ? `<div class="lock-user-head"><span>Slot ID</span><span>User name</span><span>PIN code</span><span>Fingerprints</span><span>Status</span></div>${users.map((user) => {
+      ? `<div class="lock-user-head"><span>Slot ID</span><span>User name</span><span>PIN code</span><span>Fingerprints</span><span>Actions</span></div>${users.map((user) => {
           const prints = fingerprints.filter((item) => item.user_id === user.user_id).sort((a, b) => a.slot - b.slot);
           const name = String(user.name || "").trim() || "User";
           const pin = String(user.pin || "");
@@ -804,10 +812,97 @@
             const open = openFingerprintMenu === key;
             return `<span class="lock-print-item"><button class="lock-print-icon${open ? " selected" : ""}" type="button" data-fingerprint-menu="${key}" aria-label="Fingerprint ${item.slot}" aria-expanded="${open ? "true" : "false"}">${fingerprintIcon()}</button>${open ? `<span class="lock-print-menu"><button type="button" data-edit-fingerprint="${key}">Edit</button><button class="danger" type="button" data-delete-fingerprint="${key}">Delete</button></span>` : ""}</span>`;
           }).join("");
-          return `<div class="lock-user-row"><span>${escapeHtml(String(user.user_id))}</span><strong>${escapeHtml(name)}</strong>${pinCell}<div class="lock-print-line">${chips}<button class="lock-print-icon lock-print-add" type="button" data-add-fingerprint="${user.user_id}" aria-label="Add fingerprint" ${captureBusy ? "disabled" : ""}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14"></path><path d="M5 12h14"></path></svg></button></div><button class="lock-user-state${user.active ? "" : " off"}" type="button" data-user-state="${user.user_id}" data-active="${user.active ? "1" : "0"}">${user.active ? "Active" : "Disabled"}</button></div>`;
+          return `<div class="lock-user-row"><span>${escapeHtml(String(user.user_id))}</span><strong>${escapeHtml(name)}</strong>${pinCell}<div class="lock-print-line">${chips}<button class="lock-print-icon lock-print-add" type="button" data-add-fingerprint="${user.user_id}" aria-label="Add fingerprint" ${captureBusy ? "disabled" : ""}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14"></path><path d="M5 12h14"></path></svg></button></div><div class="lock-user-actions"><button class="lock-user-action" type="button" data-edit-user="${user.user_id}" aria-label="Edit user">${userActionIcon("edit")}</button><button class="lock-user-action${user.active ? "" : " off"}" type="button" data-user-state="${user.user_id}" data-active="${user.active ? "1" : "0"}" aria-label="${user.active ? "Disable user" : "Enable user"}">${userActionIcon(user.active ? "disable" : "enable")}</button><button class="lock-user-action danger" type="button" data-delete-user="${user.user_id}" aria-label="Delete user">${userActionIcon("delete")}</button></div></div>`;
         }).join("")}`
       : `<div class="lock-user-empty">No users on this lock yet</div>`;
     return `<section class="control-card lock-user-card"><div class="lock-user-list">${rows}</div><div class="lock-user-footer"><button class="lock-add-user" type="button" data-add-user>Add user</button></div></section>`;
+  }
+
+  function openLockUserEditDialog(detail, user) {
+    closeLockUserDialog();
+    const dialog = document.createElement("div");
+    dialog.className = "modal-backdrop lock-user-dialog";
+    const name = String(user.name || "").trim();
+    const pin = String(user.pin || "");
+    dialog.innerHTML = `<form class="lock-user-dialog-card"><button class="modal-close" type="button" data-close-user-dialog>×</button><h2>Edit user</h2><p>Slot ${escapeHtml(String(user.user_id))}. The name and PIN stay on this lock.</p><label>Name<input name="name" maxlength="32" required value="${escapeHtml(name)}"></label><label>PIN<input name="pin" type="password" inputmode="numeric" autocomplete="off" minlength="4" maxlength="10" required value="${escapeHtml(pin)}"></label><div class="lock-user-form-actions"><button type="button" data-close-user-dialog>Cancel</button><button type="submit">Save</button></div></form>`;
+    const form = dialog.querySelector("form");
+    const close = () => dialog.remove();
+    dialog.addEventListener("click", (event) => {
+      if (event.target === dialog) close();
+    });
+    dialog.querySelectorAll("[data-close-user-dialog]").forEach((button) => button.addEventListener("click", close));
+    dialog.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") close();
+    });
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const data = new FormData(form);
+      const nextName = String(data.get("name") || "").trim();
+      const nextPin = String(data.get("pin") || "");
+      form.querySelector("input[name='pin']").value = "";
+      const submit = form.querySelector("[type='submit']");
+      if (submit) submit.disabled = true;
+      try {
+        const response = await fetch(`/api/station/zwave/node/${detail.node_id}/users/${user.user_id}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          cache: "no-store",
+          body: JSON.stringify({ name: nextName, pin: nextPin, active: Boolean(user.active) }),
+        });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(payload.error || payload.message || "Unable to update user");
+        close();
+        showPocNotice("User updated");
+        const modal = document.getElementById("deviceControlModal");
+        if (modal) modal.dataset.lockSignature = "";
+        await refreshLiveLockDetail(detail.id, detail.node_id);
+      } catch (error) {
+        if (submit) submit.disabled = false;
+        showPocNotice(error.message || "Unable to update user");
+      }
+    });
+    document.body.appendChild(dialog);
+  }
+
+  function confirmLockUserDelete(detail, userId) {
+    if (!Number.isInteger(userId) || pendingUserDelete.has(userId)) return;
+    document.querySelector(".lock-user-delete-dialog")?.remove();
+    const user = (detail.users || []).find((item) => item.user_id === userId);
+    const name = String(user?.name || "").trim() || `User ${userId}`;
+    const dialog = document.createElement("div");
+    dialog.className = "modal-backdrop lock-user-dialog lock-user-delete-dialog";
+    dialog.innerHTML = `<div class="lock-user-dialog-card"><h2>Delete user</h2><p>${escapeHtml(name)} and the PIN and fingerprints stored for this slot will be removed from the lock.</p><div class="lock-user-form-actions"><button type="button" data-cancel-delete>Cancel</button><button class="primary" type="button" data-confirm-delete>Delete</button></div></div>`;
+    const close = () => dialog.remove();
+    dialog.querySelector("[data-cancel-delete]").addEventListener("click", close);
+    dialog.addEventListener("click", (event) => { if (event.target === dialog) close(); });
+    dialog.querySelector("[data-confirm-delete]").addEventListener("click", () => {
+      close();
+      deleteLockUser(detail, userId);
+    });
+    document.body.appendChild(dialog);
+  }
+
+  async function deleteLockUser(detail, userId) {
+    if (!Number.isInteger(userId) || pendingUserDelete.has(userId)) return;
+    pendingUserDelete.add(userId);
+    try {
+      const response = await fetch(`/api/station/zwave/node/${detail.node_id}/users/${userId}/delete`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        cache: "no-store",
+        body: "{}",
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.error || payload.message || "Unable to delete user");
+      showPocNotice("User deleted");
+      const modal = document.getElementById("deviceControlModal");
+      if (modal) modal.dataset.lockSignature = "";
+      await refreshLiveLockDetail(detail.id, detail.node_id);
+    } catch (error) {
+      showPocNotice(error.message || "Unable to delete user");
+    } finally {
+      pendingUserDelete.delete(userId);
+    }
   }
 
   function closeLockUserDialog() {
@@ -912,6 +1007,18 @@
       button.addEventListener("click", () => {
         const userId = Number(button.dataset.userState);
         confirmLockUserState(detail, userId, button.dataset.active !== "1");
+      });
+    });
+    content?.querySelectorAll("[data-edit-user]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const userId = Number(button.dataset.editUser);
+        const user = (detail.users || []).find((item) => item.user_id === userId);
+        if (user) openLockUserEditDialog(detail, user);
+      });
+    });
+    content?.querySelectorAll("[data-delete-user]").forEach((button) => {
+      button.addEventListener("click", () => {
+        confirmLockUserDelete(detail, Number(button.dataset.deleteUser));
       });
     });
   }
