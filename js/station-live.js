@@ -407,6 +407,15 @@
       if (record?.area) device.area = record.area;
     });
     window.renderStationAreas?.(summary.areas, summary.default_area);
+    const roomCatalog = window.stationDeviceCatalog || [];
+    document.querySelectorAll("#view-devices .area-pill").forEach((button) => {
+      const area = button.dataset.areaFilter;
+      const count = area === "all"
+        ? summary.devices.length + roomCatalog.length
+        : summary.devices.filter((device) => device.area === area).length + roomCatalog.filter((device) => device.area === area).length;
+      const badge = button.querySelector("b");
+      if (badge) badge.textContent = String(count);
+    });
     const catalogAreas = (window.stationDeviceCatalog || []).map((device) => `${device.id}:${device.area}`).join(",");
     const signature = `${pendingSwitch?.id || ""}:${pendingSwitch?.state || ""}:${pendingLock?.id || ""}:${pendingLock?.state || ""}|${summary.devices.map((device) => `${device.id}:${device.online}:${device.area}:${device.status_label || ""}:${device.lock_state || ""}:${device.switch_state || ""}:${device.battery ?? ""}:${cardSensorFacts(device).join("/")}:${(device.log || []).slice(-1)[0]?.time || ""}`).join(",")}|${(summary.areas || []).join("|")}|${catalogAreas}`;
     if (grid.dataset.signature === signature) return;
@@ -456,15 +465,6 @@
         </article>`;
     }).join("") + catalogMarkup;
     const catalog = window.stationDeviceCatalog || [];
-
-    document.querySelectorAll("#view-devices .area-pill").forEach((button) => {
-      const area = button.dataset.areaFilter;
-      const count = area === "all"
-        ? summary.devices.length + catalog.length
-        : summary.devices.filter((device) => device.area === area).length + catalog.filter((device) => device.area === area).length;
-      const badge = button.querySelector("b");
-      if (badge) badge.textContent = String(count);
-    });
     window.filterStationDevices?.();
     window.lucide?.createIcons({
       attrs: { width: "20", height: "20", "stroke-width": "1.75" },

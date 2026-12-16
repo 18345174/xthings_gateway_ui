@@ -666,16 +666,17 @@ function renderStationAreas(areas, defaultArea) {
   window.stationDefaultArea = defaultArea || window.stationDefaultArea || names[0];
   const row = document.querySelector("#view-devices .area-filter-row");
   const manage = $("#manageAreas");
-  if (row && manage) {
+  if (row) {
     if (!names.includes(state.areaFilter) && state.areaFilter !== "all") state.areaFilter = "all";
     row.querySelectorAll(".area-pill").forEach((button) => button.remove());
+    const anchor = manage && row.contains(manage) ? manage : null;
     ["all", ...names].forEach((area) => {
       const button = document.createElement("button");
       button.type = "button";
       button.className = `area-pill${(area === "all" ? state.areaFilter === "all" : state.areaFilter === area) ? " active" : ""}`;
       button.dataset.areaFilter = area;
-      button.innerHTML = `${area === "all" ? "All rooms" : escapeArea(area)} <b>0</b>`;
-      row.insertBefore(button, manage);
+      button.innerHTML = area === "all" ? "All rooms <b>0</b>" : escapeArea(area);
+      row.insertBefore(button, anchor);
     });
   }
   fillAreaSelects(names);
