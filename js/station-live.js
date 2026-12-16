@@ -611,6 +611,10 @@
       openLiveSwitchControl(detail);
       return;
     }
+    if (detail.control_type === "thermostat") {
+      openLiveThermostatControl(detail);
+      return;
+    }
     const modal = controlModal();
     const statusTone = detail.online ? "ready" : "offline";
     const controlMarkup = detail.control_type === "thermostat"
@@ -860,6 +864,7 @@
   function paintLiveDeviceControl(detail) {
     if (detail.control_type === "sensor") paintLiveSensorControl(detail);
     else if (detail.control_type === "switch") paintLiveSwitchControl(detail);
+    else if (detail.control_type === "thermostat") paintLiveThermostatControl(detail);
     else paintLiveLockControl(detail);
   }
 
@@ -972,6 +977,144 @@
       if (pendingSwitch && pendingSwitch.id === detail.id && pendingSwitch.state === action) pendingSwitch = null;
       paintLiveSwitchControl({ ...detail, switch_state: previous });
       showPocNotice(error.message || "Switch command failed");
+    }
+  }
+
+  let pendingThermostat = null;
+
+  function shownThermostat(detail) {
+    const base = detail.thermostat;
+    if (!base || !pendingThermostat || pendingThermostat.id !== detail.id) return base;
+    const next = JSON.parse(JSON.stringify(base));
+    if (pendingThermostat.mode != null && next.mode) {
+      const option = (next.mode.options || []).find((item) => item.value === pendingThermostat.mode);
+      next.mode = { ...next.mode, value: pendingThermostat.mode, label: option ? option.label : next.mode.label };
+    }
+    if (pendingThermostat.fan_mode != null && next.fan_mode) {
+      const option = (next.fan_mode.options || []).find((item) => item.value === pendingThermostat.fan_mode);
+      next.fan_mode = { ...next.fan_mode, value: pendingThermostat.fan_mode, label: option ? option.label : next.fan_mode.label };
+    }
+    if (pendingThermostat.setpoint) {
+      next.setpoints = (next.setpoints || []).map((item) => item.key === pendingThermostat.setpoint.key ? { ...item, value: pendingThermostat.setpoint.value } : item);
+    }
+    return next;
+  }
+
+  function thermostatSetpoints(state) {
+    const points = state?.setpoints || [];
+    const mode = String(state?.mode?.label || "");
+    if (/^heat$/i.test(mode)) return points.filter((item) => /heat/i.test(item.label));
+    if (/^cool$/i.test(mode)) return points.filter((item) => /cool/i.test(item.label));
+    return points;
+  }
+
+  function thermostatValue(item) {
+    if (!item || item.value === null || item.value === undefined || item.value === "") return "—";
+    const unit = String(item.unit || "");
+    const value = String(item.value);
+    if (!unit || value.includes(unit)) return value;
+    return unit.startsWith("°") || unit === "%" ? `${value}${unit}` : `${value} ${unit}`;
+  }
+
+  function thermostatControlMarkup(detail) {
+    const state = shownThermostat(detail);
+    const events = (detail.log || []).filter((item) => ["notice", "alert"].includes(item.kind)).slice().reverse();
+    const activity = events.length
+      ? events.map((item) => `<div class="control-activity-row"><span class="activity-marker green"></span><div><strong>${escapeHtml(item.message || item.kind)}</strong><small>Thermostat</small></div><time>${escapeHtml(lockEventTime(item.time))}</time></div>`).join("")
+      : `<p class="control-note">No activity yet</p>`;
+    if (!state) {
+      return `<div class="control-capability-grid sensor-control-grid"><section class="control-card primary-control thermostat-panel"><p class="control-note">Thermostat state is unavailable</p></section><section class="control-card"><div class="control-card-heading"><div><h3>Recent activity</h3></div></div><div class="control-event-scroll">${activity}</div></section></div>`;
+    }
+    const disabled = detail.control_available ? "" : "disabled";
+    const modes = (state.mode?.options || []).map((item) => `<button type="button" data-thermostat-mode="${item.value}" class="${item.value === state.mode?.value ? "selected" : ""}" ${disabled}>${escapeHtml(item.label)}</button>`).join("");
+    const points = thermostatSetpoints(state).map((item) => `<div class="thermostat-setpoint"><span>${escapeHtml(item.label)}</span><b>${escapeHtml(thermostatValue(item))}</b><div class="thermostat-stepper"><button type="button" data-thermostat-setpoint="${item.key}" data-step="-1" ${disabled}>−</button><button type="button" data-thermostat-setpoint="${item.key}" data-step="1" ${disabled}>+</button></div></div>`).join("");
+    const fans = (state.fan_mode?.options || []).map((item) => `<button type="button" data-thermostat-fan="${item.value}" class="${item.value === state.fan_mode?.value ? "selected" : ""}" ${disabled}>${escapeHtml(item.label)}</button>`).join("");
+    const metrics = [
+      state.humidity ? { label: "Humidity", value: thermostatValue(state.humidity) } : null,
+      batteryPercent(detail.battery) === null ? null : { label: "Battery level", value: `${batteryPercent(detail.battery)}%` },
+    ].filter(Boolean);
+    return `<div class="control-capability-grid sensor-control-grid"><section class="control-card primary-control thermostat-panel"><div class="climate-reading"><strong>${escapeHtml(thermostatValue(state.temperature))}</strong><span>${escapeHtml(state.operating_state?.label || "Thermostat")}</span></div>${modes ? `<div class="thermostat-block"><span>Mode</span><div class="thermostat-choices">${modes}</div></div>` : ""}${points ? `<div class="thermostat-block"><span>Setpoint</span>${points}</div>` : ""}${fans ? `<div class="thermostat-block"><span>Fan</span><div class="thermostat-choices">${fans}</div></div>` : ""}${metrics.length ? `<div class="metric-pair">${metrics.map((item) => `<div><span>${escapeHtml(item.label)}</span><strong>${escapeHtml(item.value)}</strong></div>`).join("")}</div>` : ""}</section><section class="control-card"><div class="control-card-heading"><div><h3>Recent activity</h3></div><button class="text-button" data-view-target="activity" type="button">View all</button></div><div class="control-event-scroll">${activity}</div></section></div>`;
+  }
+
+  function paintLiveThermostatControl(detail) {
+    const content = document.getElementById("controlPanelContent");
+    if (!content) return;
+    detail = retainDeviceDetail(detail);
+    if (lockPanelView === "user") lockPanelView = "control";
+    paintDeviceChrome(detail);
+    if (lockPanelView === "activity") {
+      content.innerHTML = lockActivityMarkup(detail);
+      return;
+    }
+    if (lockPanelView === "info") {
+      content.innerHTML = lockInfoMarkup(detail);
+      bindLockInfo(detail);
+      return;
+    }
+    if (lockPanelView === "settings") {
+      content.innerHTML = lockSettingsMarkup(detail);
+      bindLockSettings(detail);
+      return;
+    }
+    content.innerHTML = thermostatControlMarkup(detail);
+    content.querySelector("[data-view-target]")?.addEventListener("click", () => {
+      lockPanelView = "activity";
+      paintLiveThermostatControl(detail);
+    });
+    content.querySelectorAll("[data-thermostat-mode]").forEach((button) => {
+      button.addEventListener("click", () => sendLiveThermostatCommand(detail, { action: "mode", value: Number(button.dataset.thermostatMode) }));
+    });
+    content.querySelectorAll("[data-thermostat-fan]").forEach((button) => {
+      button.addEventListener("click", () => sendLiveThermostatCommand(detail, { action: "fan_mode", value: Number(button.dataset.thermostatFan) }));
+    });
+    content.querySelectorAll("[data-thermostat-setpoint]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const key = Number(button.dataset.thermostatSetpoint);
+        const current = (shownThermostat(detail)?.setpoints || []).find((item) => item.key === key);
+        if (!current) return;
+        sendLiveThermostatCommand(detail, { action: "setpoint", property_key: key, value: Number(current.value) + Number(button.dataset.step) });
+      });
+    });
+  }
+
+  function openLiveThermostatControl(detail) {
+    if (typeof openControlForDevice !== "function") {
+      showPocNotice("The thermostat page is not available");
+      return;
+    }
+    if (pendingThermostat && pendingThermostat.id !== detail.id) pendingThermostat = null;
+    allowOpenLockMemory();
+    lockPanelView = "control";
+    ensureLockTabs();
+    openControlForDevice(detail.id);
+    ensureLockPolling();
+    refreshLiveLockDetail(detail.id, detail.node_id).catch((error) => console.error(error));
+  }
+
+  async function sendLiveThermostatCommand(detail, body) {
+    document.querySelectorAll("#controlPanelContent [data-thermostat-mode], #controlPanelContent [data-thermostat-fan], #controlPanelContent [data-thermostat-setpoint]").forEach((button) => { button.disabled = true; });
+    pendingThermostat = {
+      id: detail.id,
+      mode: body.action === "mode" ? body.value : null,
+      fan_mode: body.action === "fan_mode" ? body.value : null,
+      setpoint: body.action === "setpoint" ? { key: body.property_key, value: body.value } : null,
+    };
+    paintLiveThermostatControl(detail);
+    try {
+      const response = await fetch(`/api/station/zwave/node/${detail.node_id}/thermostat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        cache: "no-store",
+        body: JSON.stringify(body),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || payload.accepted === false) throw new Error(payload.error || payload.message || "The thermostat did not accept the command");
+      ensureLockPolling();
+      showPocNotice("Thermostat command sent");
+    } catch (error) {
+      if (pendingThermostat && pendingThermostat.id === detail.id) pendingThermostat = null;
+      paintLiveThermostatControl(detail);
+      showPocNotice(error.message || "Thermostat command failed");
     }
   }
 
@@ -1091,7 +1234,7 @@
           const marker = item.kind === "alert" || item.kind === "fingerprint_delete" || (item.kind === "notice" && /tamper/i.test(item.message || "")) ? "orange" : item.kind === "unlock" || item.kind === "fingerprint_add" || item.kind === "notice" ? "blue" : "green";
           return `<div class="lock-activity-row"><span class="activity-marker ${marker}"></span><strong>${escapeHtml(lockEventTitle(item))}</strong><span>${escapeHtml(name || "-")}</span><span>${escapeHtml(method || "-")}</span><time>${escapeHtml(lockEventTime(item.time))}</time></div>`;
         }).join("")}`
-      : `<div class="lock-user-empty">${detail.control_type === "sensor" || detail.control_type === "switch" ? "No activity yet" : "No lock activity yet"}</div>`;
+      : `<div class="lock-user-empty">${detail.control_type === "sensor" || detail.control_type === "switch" || detail.control_type === "thermostat" ? "No activity yet" : "No lock activity yet"}</div>`;
     return `<section class="control-card lock-user-card"><div class="control-card-heading"><div><h3>Activity</h3></div></div><div class="lock-activity-list">${rows}</div></section>`;
   }
 
@@ -1675,7 +1818,7 @@
       restoreOpenLock.done = true;
       return;
     }
-    const device = state.summary?.devices.find((item) => item.id === saved.id && (item.control_type === "lock" || item.control_type === "sensor" || item.control_type === "switch"));
+    const device = state.summary?.devices.find((item) => item.id === saved.id && (item.control_type === "lock" || item.control_type === "sensor" || item.control_type === "switch" || item.control_type === "thermostat"));
     if (!device) {
       try { sessionStorage.removeItem("station-open-lock"); } catch { /* ignore */ }
       restoreOpenLock.done = true;
@@ -2010,7 +2153,7 @@
     const learning = detail.fingerprint_learning || {};
     const settings = lockFeatureReadings(detail, "Configuration").map((item) => `${item.parameter}:${item.value}`).join(",");
     const readings = (detail.features || []).flatMap((feature) => (feature.readings || []).map((item) => `${feature.title}:${item.label}:${item.value}:${item.state}:${item.unit}`)).join(",");
-    return `${detail.id}|${detail.name || ""}|${detail.area || ""}|${detail.sensor_page || ""}|${lockPanelView}|${state}|${detail.switch_state || ""}|${detail.online}|${detail.status_label || ""}|${detail.battery}|${users}|${prints}|${learning.status || ""}|${learning.user_id ?? ""}|${learning.steps_remaining ?? ""}|${settings}|${readings}|${events}|${recentSensorNotice(detail)}`;
+    return `${detail.id}|${detail.name || ""}|${detail.area || ""}|${detail.sensor_page || ""}|${lockPanelView}|${state}|${detail.switch_state || ""}|${JSON.stringify(detail.thermostat || null)}|${detail.online}|${detail.status_label || ""}|${detail.battery}|${users}|${prints}|${learning.status || ""}|${learning.user_id ?? ""}|${learning.steps_remaining ?? ""}|${settings}|${readings}|${events}|${recentSensorNotice(detail)}`;
   }
 
   async function refreshLiveLockDetail(deviceId, nodeId) {
@@ -2019,6 +2162,14 @@
     if (!modal || modal.hidden || modal.dataset.lockDevice !== deviceId) return null;
     if (pendingLock && pendingLock.id === detail.id && detail.lock_state === pendingLock.state) pendingLock = null;
     if (pendingSwitch && pendingSwitch.id === detail.id && detail.switch_state === pendingSwitch.state) pendingSwitch = null;
+    if (pendingThermostat && pendingThermostat.id === detail.id && detail.thermostat) {
+      const state = detail.thermostat;
+      const modeOk = pendingThermostat.mode == null || state.mode?.value === pendingThermostat.mode;
+      const fanOk = pendingThermostat.fan_mode == null || state.fan_mode?.value === pendingThermostat.fan_mode;
+      const point = pendingThermostat.setpoint;
+      const pointOk = !point || (state.setpoints || []).some((item) => item.key === point.key && Number(item.value) === Number(point.value));
+      if (modeOk && fanOk && pointOk) pendingThermostat = null;
+    }
     if (modal.dataset.lockSignature === lockViewSignature(detail)) return detail;
     paintLiveDeviceControl(detail);
     return detail;
@@ -2087,7 +2238,7 @@
   }
 
   window.renderStationDeviceControl = (deviceId) => {
-    const detail = state.summary?.devices.find((item) => item.id === deviceId && item.kind === "zwave" && (item.control_type === "lock" || item.control_type === "sensor" || item.control_type === "switch"));
+    const detail = state.summary?.devices.find((item) => item.id === deviceId && item.kind === "zwave" && (item.control_type === "lock" || item.control_type === "sensor" || item.control_type === "switch" || item.control_type === "thermostat"));
     if (!detail) {
       const modal = document.getElementById("deviceControlModal");
       if (modal) delete modal.dataset.lockDevice;
@@ -2144,7 +2295,7 @@
       restoreOpenLock();
       const modal = document.getElementById("deviceControlModal");
       const lockId = modal && !modal.hidden ? modal.dataset.lockDevice : "";
-      const openLock = lockId && state.summary.devices.find((item) => item.id === lockId && (item.control_type === "lock" || item.control_type === "sensor" || item.control_type === "switch"));
+      const openLock = lockId && state.summary.devices.find((item) => item.id === lockId && (item.control_type === "lock" || item.control_type === "sensor" || item.control_type === "switch" || item.control_type === "thermostat"));
       if (openLock) refreshLiveLockDetail(openLock.id, openLock.node_id).catch((error) => console.error(error));
     } catch (error) {
       document.body.dataset.stationApi = "offline";

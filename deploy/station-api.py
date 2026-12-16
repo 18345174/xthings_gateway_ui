@@ -2374,6 +2374,147 @@ def set_zwave_configuration(node_id: int, parameter: object, value: object, read
     return {"node_id": node_id, "parameter": parameter_id, "value": numeric, "accepted": True, "queued": False, "result": result}
 
 
+
+def thermostat_options(metadata: dict) -> list[dict]:
+    states = metadata.get("states") or {}
+    if not isinstance(states, dict):
+        return []
+    options = []
+    for key, label in states.items():
+        try:
+            number = int(key)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(label, str) and label.strip():
+            options.append({"value": number, "label": label.strip()[:80]})
+    return options[:16]
+
+
+def thermostat_choice(value: dict | None) -> dict | None:
+    if not isinstance(value, dict):
+        return None
+    metadata = value.get("metadata") or {}
+    shown = value.get("value")
+    if isinstance(shown, bool) or not isinstance(shown, (int, float)):
+        return None
+    options = thermostat_options(metadata)
+    label = next((item["label"] for item in options if item["value"] == int(shown)), None)
+    return {"value": int(shown), "label": label, "options": options}
+
+
+def configured_temperature_unit(values: list[dict]) -> str | None:
+    item = next((value for value in values if value.get("commandClass") == 112 and value.get("property") == 1), None)
+    if not isinstance(item, dict) or item.get("value") not in (0, 1):
+        return None
+    description = str((item.get("metadata") or {}).get("description") or "")
+    if "celsius" not in description.lower() or "fahrenheit" not in description.lower():
+        return None
+    return "°C" if item.get("value") == 0 else "°F"
+
+
+def convert_temperature(value: float, source: str, target: str) -> float:
+    if source == target:
+        return float(value)
+    if source == "°F" and target == "°C":
+        return (float(value) - 32) * 5 / 9
+    if source == "°C" and target == "°F":
+        return float(value) * 9 / 5 + 32
+    return float(value)
+
+
+def normalize_temperature(reading: dict | None, target_unit: str | None) -> dict | None:
+    if not isinstance(reading, dict) or target_unit not in {"°C", "°F"}:
+        return reading
+    unit = reading.get("unit")
+    value = reading.get("value")
+    if not isinstance(unit, str) or unit not in {"°C", "°F"} or isinstance(value, bool) or not isinstance(value, (int, float)):
+        return reading
+    minimum = reading.get("min")
+    maximum = reading.get("max")
+    if unit == "°C" and target_unit == "°C" and isinstance(minimum, (int, float)) and isinstance(maximum, (int, float)) and not minimum <= value <= maximum:
+        converted_min = convert_temperature(minimum, "°F", "°C")
+        converted_max = convert_temperature(maximum, "°F", "°C")
+        if converted_min <= value <= converted_max:
+            minimum, maximum = converted_min, converted_max
+    elif unit != target_unit:
+        value = convert_temperature(value, unit, target_unit)
+        if isinstance(minimum, (int, float)) and not isinstance(minimum, bool):
+            minimum = convert_temperature(minimum, unit, target_unit)
+        if isinstance(maximum, (int, float)) and not isinstance(maximum, bool):
+            maximum = convert_temperature(maximum, unit, target_unit)
+        unit = target_unit
+    normalized = dict(reading)
+    normalized["device_value"] = reading.get("value")
+    normalized["device_unit"] = reading.get("unit")
+    normalized["value"] = round(float(value), 1)
+    normalized["unit"] = unit
+    if isinstance(minimum, (int, float)) and not isinstance(minimum, bool):
+        normalized["min"] = round(float(minimum), 1)
+    if isinstance(maximum, (int, float)) and not isinstance(maximum, bool):
+        normalized["max"] = round(float(maximum), 1)
+    return normalized
+
+
+def thermostat_state_from_node(node: dict) -> dict:
+    values = [item for item in (node.get("values") or []) if isinstance(item, dict)]
+
+    def find(command_class: int, prop: str, key: object = None) -> dict | None:
+        for item in values:
+            if item.get("commandClass") != command_class or item.get("property") != prop:
+                continue
+            if key is not None and item.get("propertyKey") != key:
+                continue
+            return item
+        return None
+
+    setpoints = []
+    for item in values:
+        if item.get("commandClass") != 67 or item.get("property") != "setpoint":
+            continue
+        metadata = item.get("metadata") or {}
+        shown = item.get("value")
+        key = item.get("propertyKey")
+        if isinstance(shown, bool) or not isinstance(shown, (int, float)) or isinstance(key, bool) or not isinstance(key, int):
+            continue
+        label = metadata.get("label") if isinstance(metadata.get("label"), str) else "Setpoint"
+        if label.startswith("Setpoint (") and label.endswith(")"):
+            label = label[len("Setpoint ("):-1]
+        point = {"key": key, "label": label[:80], "value": shown}
+        unit = metadata.get("unit")
+        if isinstance(unit, str) and unit.strip():
+            point["unit"] = unit.strip()[:16]
+        for source in ("min", "max"):
+            candidate = metadata.get(source)
+            if isinstance(candidate, (int, float)) and not isinstance(candidate, bool):
+                point[source] = candidate
+        setpoints.append(point)
+
+    def sensor(prop: str) -> dict | None:
+        item = find(49, prop)
+        if not item:
+            return None
+        shown = item.get("value")
+        if isinstance(shown, bool) or not isinstance(shown, (int, float)):
+            return None
+        unit = (item.get("metadata") or {}).get("unit")
+        result = {"value": shown}
+        if isinstance(unit, str) and unit.strip():
+            result["unit"] = unit.strip()[:16]
+        return result
+
+    target_unit = configured_temperature_unit(values)
+    return {
+        "mode": thermostat_choice(find(64, "mode")),
+        "operating_state": thermostat_choice(find(66, "state")),
+        "setpoints": [item for item in (normalize_temperature(point, target_unit) for point in setpoints) if item],
+        "fan_mode": thermostat_choice(find(68, "mode")),
+        "fan_state": thermostat_choice(find(69, "state")),
+        "temperature": normalize_temperature(sensor("Air temperature"), target_unit),
+        "humidity": sensor("Humidity"),
+        "temperature_unit": target_unit,
+    }
+
+
 def switch_state_from_node(node: dict) -> str:
     current = node_value(node, 37, "currentValue")
     target = node_value(node, 37, "targetValue")
@@ -2422,6 +2563,88 @@ def set_zwave_switch(node_id: int, on: bool) -> dict:
     )
     record_switch_notice(node_id, bool(on))
     return {"node_id": node_id, "on": bool(on), "accepted": True, "result": result}
+
+
+
+def set_zwave_thermostat(node_id: int, payload: dict) -> dict:
+    network = zwave_network_state() or {}
+    device = next((item for item in network.get("devices", []) if item.get("node_id") == node_id), None)
+    if device is None:
+        raise KeyError(node_id)
+    state = device.get("thermostat") if device.get("control_type") == "thermostat" else None
+    if not isinstance(state, dict):
+        raise ValueError("This device does not expose thermostat controls")
+    action = str(payload.get("action") or "")
+    if action == "mode":
+        choice = state.get("mode") or {}
+        try:
+            value = int(payload.get("value"))
+        except (TypeError, ValueError) as error:
+            raise ValueError("Thermostat mode must be an integer") from error
+        option = next((item for item in choice.get("options") or [] if item.get("value") == value), None)
+        if option is None:
+            raise ValueError("Unsupported thermostat mode")
+        result = zwave_command(
+            "node.set_value",
+            {"nodeId": node_id, "valueId": {"commandClass": 64, "endpoint": 0, "property": "mode"}, "value": value},
+            timeout=20,
+        )
+        append_device_log(node_id, "notice", f"Mode set to {option.get('label')}", "Thermostat")
+        return {"node_id": node_id, "action": action, "value": value, "accepted": True, "result": result}
+    if action == "fan_mode":
+        choice = state.get("fan_mode") or {}
+        try:
+            value = int(payload.get("value"))
+        except (TypeError, ValueError) as error:
+            raise ValueError("Fan mode must be an integer") from error
+        option = next((item for item in choice.get("options") or [] if item.get("value") == value), None)
+        if option is None:
+            raise ValueError("Unsupported fan mode")
+        result = zwave_command(
+            "node.set_value",
+            {"nodeId": node_id, "valueId": {"commandClass": 68, "endpoint": 0, "property": "mode"}, "value": value},
+            timeout=20,
+        )
+        append_device_log(node_id, "notice", f"Fan mode set to {option.get('label')}", "Thermostat")
+        return {"node_id": node_id, "action": action, "value": value, "accepted": True, "result": result}
+    if action == "setpoint":
+        try:
+            key = int(payload.get("property_key"))
+            raw = payload.get("value")
+            if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+                raise ValueError
+        except (TypeError, ValueError) as error:
+            raise ValueError("Setpoint must be a number") from error
+        point = next((item for item in state.get("setpoints") or [] if item.get("key") == key), None)
+        if point is None:
+            raise ValueError("Unsupported thermostat setpoint")
+        minimum = point.get("min")
+        maximum = point.get("max")
+        if isinstance(raw, float) and round(raw, 1) != round(raw, 4):
+            raise ValueError("Setpoint must use one decimal place or less")
+        value = round(float(raw), 1)
+        display_unit = point.get("unit") if point.get("unit") in {"°C", "°F"} else ""
+        device_unit = point.get("device_unit") if point.get("device_unit") in {"°C", "°F"} else display_unit
+        if isinstance(minimum, (int, float)) and not isinstance(minimum, bool) and value < minimum:
+            raise ValueError("Setpoint is below the minimum")
+        if isinstance(maximum, (int, float)) and not isinstance(maximum, bool) and value > maximum:
+            raise ValueError("Setpoint is above the maximum")
+        device_value = round(convert_temperature(value, display_unit, device_unit), 1) if display_unit and device_unit else value
+        if float(device_value).is_integer():
+            device_value = int(device_value)
+        result = zwave_command(
+            "node.set_value",
+            {
+                "nodeId": node_id,
+                "valueId": {"commandClass": 67, "endpoint": 0, "property": "setpoint", "propertyKey": key},
+                "value": device_value,
+            },
+            timeout=20,
+        )
+        shown = int(value) if float(value).is_integer() else value
+        append_device_log(node_id, "notice", f"{point.get('label')} setpoint set to {shown}{display_unit}", "Thermostat")
+        return {"node_id": node_id, "action": action, "property_key": key, "value": value, "accepted": True, "result": result}
+    raise ValueError("Thermostat action must be mode, fan_mode, or setpoint")
 
 
 def set_zwave_lock(node_id: int, locked: bool) -> dict:
@@ -2619,6 +2842,7 @@ def zwave_network_state() -> dict | None:
                 door_status = node_value(node, 98, "doorStatus")
                 bolt_status = node_value(node, 98, "boltStatus")
             switch_state = switch_state_from_node(node) if control_type == "switch" else None
+            thermostat = thermostat_state_from_node(node) if control_type == "thermostat" else None
             control_available = (
                 online
                 and ready
@@ -2626,6 +2850,7 @@ def zwave_network_state() -> dict | None:
                 and (
                     (control_type == "lock" and "Door Lock" in command_classes)
                     or (control_type == "switch" and "Binary Switch" in command_classes)
+                    or (control_type == "thermostat" and "Thermostat Mode" in command_classes)
                 )
             )
             display_name = str(node.get("name") or "").strip()
@@ -2672,6 +2897,7 @@ def zwave_network_state() -> dict | None:
                     "security_missing": security_missing,
                     "control_available": control_available,
                     "switch_state": switch_state,
+                    "thermostat": thermostat,
                     "lock_state": lock_state,
                     "door_status": door_status if isinstance(door_status, str) else None,
                     "bolt_status": bolt_status if isinstance(bolt_status, str) else None,
@@ -3267,6 +3493,18 @@ class Handler(SimpleHTTPRequestHandler):
                 self.send_error_json(HTTPStatus.NOT_FOUND, "Z-Wave node not found")
             except ValueError as error:
                 self.send_error_json(HTTPStatus.CONFLICT, str(error))
+            except RuntimeError as error:
+                self.send_error_json(HTTPStatus.BAD_GATEWAY, str(error))
+            else:
+                self.send_json(result, HTTPStatus.ACCEPTED)
+            return
+        if match := re.fullmatch(r"/api/station/zwave/node/(\d+)/thermostat", path):
+            try:
+                result = set_zwave_thermostat(int(match.group(1)), payload)
+            except KeyError:
+                self.send_error_json(HTTPStatus.NOT_FOUND, "Z-Wave node not found")
+            except ValueError as error:
+                self.send_error_json(HTTPStatus.BAD_REQUEST, str(error))
             except RuntimeError as error:
                 self.send_error_json(HTTPStatus.BAD_GATEWAY, str(error))
             else:
