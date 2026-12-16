@@ -628,7 +628,7 @@ function renderControlPanel(deviceId) {
     Video: `<div class="control-capability-grid"><section class="control-card primary-control"><div class="control-card-heading"><div><h3>Live preview</h3></div><span class="state-badge success">Live</span></div><div class="control-video-preview"><span>BACK GARDEN · 12:41</span><b>◉</b></div><div class="control-button-grid"><button class="selected" data-view-target="live">Open live view</button><button data-view-target="playback">Playback</button></div></section><section class="control-card"><div class="control-card-heading"><div><h3>Camera details</h3></div></div><div class="control-fact-row"><span>Resolution</span><b>1080p</b></div><div class="control-fact-row"><span>Protocol</span><b>RTSP / ONVIF</b></div><div class="control-fact-row"><span>Motion detection</span><b>Enabled</b></div></section></div>`,
     Sensors: `<div class="control-capability-grid"><section class="control-card primary-control"><div class="control-card-heading"><div><h3>Leak sensor</h3></div><span class="state-badge success">Normal</span></div><div class="sensor-reading"><span>⌁</span><div><strong>Dry</strong><small>No water detected</small></div></div><div class="control-fact-row"><span>Battery</span><b>76%</b></div><button class="button button-secondary control-apply">Run sensor test</button></section><section class="control-card"><div class="control-card-heading"><div><h3>Device health</h3></div></div><div class="metric-pair"><div><span>Last report</span><strong>2 min ago</strong></div><div><span>Signal</span><strong>Good</strong></div><div><span>Firmware</span><strong>1.4.2</strong></div><div><span>Battery</span><strong>76%</strong></div></div></section></div>`,
   };
-  $("#controlPanelContent").innerHTML = `${templates[profile.primary]}<section class="control-card control-activity"><div class="control-card-heading"><div><h3>Latest events</h3></div><button class="text-button" data-view-target="activity">View all</button></div><div class="control-activity-row"><span class="activity-marker green"></span><div><strong>${profile.state}</strong><small>State synced from Station</small></div><time>Just now</time></div><div class="control-activity-row"><span class="activity-marker blue"></span><div><strong>Capability profile refreshed</strong><small>Unified control schema</small></div><time>12:38</time></div></section><section class="control-facts"><span>Basic information</span><strong>Area · ${profile.subtitle.split(" · ")[0]}</strong><strong>Protocol · ${profile.subtitle.split(" · ").slice(1).join(" · ")}</strong><strong>Commands execute locally on Station</strong></section>`;
+  $("#controlPanelContent").innerHTML = `${templates[profile.primary]}<section class="control-card control-activity"><div class="control-card-heading"><div><h3>Latest events</h3></div><button class="text-button" data-view-target="activity">View all</button></div><div class="control-activity-row"><span class="activity-marker green"></span><div><strong>${profile.state}</strong><small>State synced from Station</small></div><time>Just now</time></div><div class="control-activity-row"><span class="activity-marker blue"></span><div><strong>Capability profile refreshed</strong><small>Unified control schema</small></div><time>12:38</time></div></section><section class="control-facts"><span>Basic information</span><strong>Room · ${profile.subtitle.split(" · ")[0]}</strong><strong>Protocol · ${profile.subtitle.split(" · ").slice(1).join(" · ")}</strong><strong>Commands execute locally on Station</strong></section>`;
   $$('[data-view-target]', $("#controlPanelContent")).forEach((button) => button.addEventListener("click", () => { closeModal($("#deviceControlModal")); showView(button.dataset.viewTarget); }));
   $$(".control-apply, .control-button-grid button", $("#controlPanelContent")).forEach((button) => button.addEventListener("click", () => showToast(`${profile.name} · ${button.textContent.trim()} sent to Station`)));
 }
@@ -653,14 +653,17 @@ function renderAreaManager() {
   const list = $("#areaManagerList");
   if (!list) return;
   list.innerHTML = areaChoices().map((area) => {
-    const locked = area === "Unassigned";
-    return `<div class="area-manager-row"><input value="${escapeArea(area)}" data-area-name="${escapeArea(area)}" maxlength="80" ${locked ? "disabled" : ""} /><button class="button button-secondary" type="button" data-rename-area="${escapeArea(area)}" ${locked ? "disabled" : ""}>Save</button><button class="text-button" type="button" data-delete-area="${escapeArea(area)}" ${locked ? "disabled" : ""}>Remove</button></div>`;
+    const isDefault = area === (window.stationDefaultArea || areaChoices()[0]);
+    const remove = isDefault ? "" : `<button class="area-icon-button danger" type="button" data-delete-area="${escapeArea(area)}" aria-label="Delete room"><i data-lucide="trash-2"></i></button>`;
+    return `<div class="area-manager-row"><span>${escapeArea(area)}</span><button class="area-icon-button" type="button" data-rename-area="${escapeArea(area)}" aria-label="Edit room"><i data-lucide="pencil"></i></button>${remove}</div>`;
   }).join("");
+  window.lucide?.createIcons({ attrs: { width: "16", height: "16", "stroke-width": "1.75" } });
 }
 
-function renderStationAreas(areas) {
+function renderStationAreas(areas, defaultArea) {
   const names = Array.isArray(areas) && areas.length ? areas : areaChoices();
   window.stationAreaNames = names;
+  window.stationDefaultArea = defaultArea || window.stationDefaultArea || names[0];
   const row = document.querySelector("#view-devices .area-filter-row");
   const manage = $("#manageAreas");
   if (row && manage) {
@@ -671,7 +674,7 @@ function renderStationAreas(areas) {
       button.type = "button";
       button.className = `area-pill${(area === "all" ? state.areaFilter === "all" : state.areaFilter === area) ? " active" : ""}`;
       button.dataset.areaFilter = area;
-      button.innerHTML = `${area === "all" ? "All areas" : escapeArea(area)} <b>0</b>`;
+      button.innerHTML = `${area === "all" ? "All rooms" : escapeArea(area)} <b>0</b>`;
       row.insertBefore(button, manage);
     });
   }
@@ -701,7 +704,7 @@ async function mutateAreas(path, body) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  renderStationAreas(result.areas);
+  renderStationAreas(result.areas, result.default_area);
   window.dispatchEvent(new CustomEvent("station:refresh"));
   return result;
 }
@@ -735,15 +738,36 @@ function bindDeviceAreas() {
     renderAreaManager();
     openModal("#areasModal");
   });
-  $("#addAreaForm")?.addEventListener("submit", async (event) => {
+  let editingRoomName = null;
+  const openRoomDialog = (name = null) => {
+    editingRoomName = name;
+    const title = $("#roomNameTitle");
+    const input = $("#roomNameInput");
+    const submit = $("#roomNameSubmit");
+    if (title) title.textContent = name ? "Edit room" : "Add room";
+    if (submit) submit.textContent = name ? "Save" : "Add";
+    if (input) input.value = name || "";
+    openModal("#roomNameModal");
+    input?.focus();
+  };
+  $("#showAddRoom")?.addEventListener("click", () => openRoomDialog());
+  $("#roomNameForm")?.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const input = $("#newAreaName");
+    const input = $("#roomNameInput");
+    const name = input?.value.trim() || "";
+    if (!name) return;
     try {
-      await mutateAreas("/api/station/areas", { name: input.value });
-      input.value = "";
-      showToast("Area added");
+      if (editingRoomName) {
+        await mutateAreas("/api/station/areas/rename", { from: editingRoomName, to: name });
+        await retargetCatalogAreas(editingRoomName, name);
+        showToast("Room renamed");
+      } else {
+        await mutateAreas("/api/station/areas", { name });
+        showToast("Room added");
+      }
+      closeModal($("#roomNameModal"));
     } catch (error) {
-      showToast(error.message || "Area was not added");
+      showToast(error.message || (editingRoomName ? "Room was not saved" : "Room was not added"));
     }
   });
   $("#areaManagerList")?.addEventListener("click", async (event) => {
@@ -751,21 +775,17 @@ function bindDeviceAreas() {
     const remove = event.target.closest("[data-delete-area]");
     try {
       if (rename) {
-        const row = rename.closest(".area-manager-row");
-        const next = row?.querySelector("input")?.value || "";
-        const previous = rename.dataset.renameArea;
-        await mutateAreas("/api/station/areas/rename", { from: previous, to: next });
-        await retargetCatalogAreas(previous, next.trim());
-        showToast("Area renamed");
+        openRoomDialog(rename.dataset.renameArea || "");
+        return;
       }
       if (remove) {
         const previous = remove.dataset.deleteArea;
         await mutateAreas("/api/station/areas/delete", { name: previous });
         await retargetCatalogAreas(previous, "Unassigned");
-        showToast("Area removed");
+        showToast("Room removed");
       }
     } catch (error) {
-      showToast(error.message || "Area was not saved");
+      showToast(error.message || "Room was not saved");
     }
   });
   $("#saveAreaAssignment")?.addEventListener("click", async () => {
@@ -782,7 +802,7 @@ function bindDeviceAreas() {
       window.dispatchEvent(new CustomEvent("station:refresh"));
       showToast(`Moved to ${area}`);
     } catch (error) {
-      showToast(error.message || "Area was not saved");
+      showToast(error.message || "Room was not saved");
     }
   });
 }
@@ -975,7 +995,7 @@ function protocolPairMarkup(protocol) {
         <div class="pair-status"><span>✓</span><div><strong>Matter controller ready</strong><small>Ready to commission · Home Lab Station</small></div></div>
         <label class="pair-field">Manual pairing code<input class="pair-code-field" id="wizardPairingCode" inputmode="numeric" value="3497 016 227" /></label>
         <label class="pair-field">Preferred network<select id="wizardNetwork"><option>Thread · HomeLab-2.4</option><option>Wi-Fi · Home Lab</option><option>Ethernet</option></select></label>
-        <div class="pair-field-grid"><label class="pair-field">Device name<input id="wizardDeviceName" value="New Matter light" /></label><label class="pair-field">Area<select id="wizardArea">${areaOptions}</select></label></div>
+        <div class="pair-field-grid"><label class="pair-field">Device name<input id="wizardDeviceName" value="New Matter light" /></label><label class="pair-field">Room<select id="wizardArea">${areaOptions}</select></label></div>
         <label class="pair-field">Device type<select id="wizardDeviceType">${deviceTypes}</select></label>
       </div></div>`;
   }
@@ -993,7 +1013,7 @@ function protocolPairMarkup(protocol) {
       <div data-pair-method-panel="smart_start" hidden>
         <label class="pair-field">Full SmartStart QR payload<textarea class="pair-code-field" id="wizardSmartStartQr" rows="3" autocomplete="off" spellcheck="false" placeholder="Starts with 90…"></textarea></label>
       </div>
-      <div class="pair-field-grid"><label class="pair-field">Device name<input id="wizardDeviceName" value="New Z-Wave device" /></label><label class="pair-field">Area<select id="wizardArea">${areaOptions}</select></label></div>
+      <div class="pair-field-grid"><label class="pair-field">Device name<input id="wizardDeviceName" value="New Z-Wave device" /></label><label class="pair-field">Room<select id="wizardArea">${areaOptions}</select></label></div>
       <label class="pair-field">Expected device type<select id="wizardDeviceType">${deviceTypes}</select></label>
       <div class="wizard-note"><span>i</span><p id="wizardPairingHelp">Put the device into normal S2 inclusion mode after Station starts listening.</p><button class="wizard-link-button" id="wizardStartExclusion" type="button">Device came from another controller? Clear its old network pairing</button></div>
     </div></div>`;
@@ -1282,7 +1302,7 @@ function renderWizardProfileReady(job) {
   $("#wizardProfileStep").innerHTML = `<div class="profile-ready">
     <div class="wizard-success"><span>✓</span><strong>Device added</strong><p>${state.wizardProtocol === "Matter" ? "Matter device is ready to name" : `Node ${escapeHtml(String(job.node_id || "").padStart(3, "0"))}${job.device_class ? ` · ${escapeHtml(job.device_class)}` : ""}`}</p></div>
     <label class="pair-field">Device name<input id="wizardDeviceName" maxlength="80" value="${escapeHtml(preset)}" placeholder="Enter a device name" /></label>
-    <label class="pair-field">Area<select id="wizardDeviceArea">${areaChoices().map((area) => `<option${area === (areaChoices().includes(job.area) ? job.area : "Unassigned") ? " selected" : ""}>${escapeArea(area)}</option>`).join("")}</select></label>
+    <label class="pair-field">Room<select id="wizardDeviceArea">${areaChoices().map((area) => `<option${area === (areaChoices().includes(job.area) ? job.area : "Unassigned") ? " selected" : ""}>${escapeArea(area)}</option>`).join("")}</select></label>
   </div>`;
   $("#wizardBack").disabled = false;
   $("#wizardBack").textContent = "Close";

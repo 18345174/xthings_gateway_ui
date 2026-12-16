@@ -49,6 +49,83 @@
     return device.status_label || (device.online ? "Responding" : "Offline");
   }
 
+  function cardControl(device) {
+    if (device.control_type === "switch") {
+      const pending = pendingSwitch && pendingSwitch.id === device.id && pendingSwitch.state !== device.switch_state ? pendingSwitch.state : null;
+      const on = device.switch_state === "on";
+      return {
+        label: pending === "on" ? "Turning on" : pending === "off" ? "Turning off" : on ? "On" : device.switch_state === "off" ? "Off" : "Unknown",
+        on,
+        loading: Boolean(pending),
+        command: on ? "off" : "on",
+        aria: on ? "Turn off" : "Turn on",
+        disabled: !device.control_available || Boolean(pending),
+      };
+    }
+    if (device.control_type === "lock") {
+      const pending = pendingLock && pendingLock.id === device.id && pendingLock.state !== device.lock_state ? pendingLock.state : null;
+      const on = device.lock_state === "locked";
+      return {
+        label: pending === "locked" ? "Locking" : pending === "unlocked" ? "Unlocking" : on ? "Locked" : device.lock_state === "unlocked" ? "Unlocked" : "Unknown",
+        on,
+        loading: Boolean(pending),
+        command: on ? "unlock" : "lock",
+        aria: on ? "Unlock" : "Lock",
+        disabled: !device.control_available || Boolean(pending),
+      };
+    }
+    return null;
+  }
+
+  function cardFactValue(reading) {
+    if (!reading) return "";
+    const unit = String(reading.unit || "");
+    const value = String(reading.value ?? "");
+    if (!value) return "";
+    if (!unit || value.includes(unit)) return value;
+    return unit.startsWith("°") || unit === "%" ? `${value}${unit}` : `${value} ${unit}`;
+  }
+
+  function cardSensorFacts(device) {
+    if (device.control_type === "thermostat") {
+      const state = device.thermostat || {};
+      return [cardFactValue(state.temperature), state.mode?.label, state.operating_state?.label].filter(Boolean);
+    }
+    if (device.control_type !== "sensor") return [];
+    const readings = [];
+    (device.features || []).forEach((feature) => {
+      if (["Configuration", "Identity", "Version", "Firmware update"].includes(feature.title)) return;
+      (feature.readings || []).forEach((reading) => {
+        const value = sensorReadingValue(reading);
+        if (value) readings.push({ label: reading.label || feature.title, value, unit: typeof reading.unit === "string" ? reading.unit : "" });
+      });
+    });
+    const kind = sensorKind(device);
+    const active = sensorDisplayActive(device, kind, readings, sensorEvents(device));
+    if (kind === "climate") {
+      const temperature = readings.find((item) => /temperature/i.test(item.label));
+      const humidity = readings.find((item) => /humidity/i.test(item.label));
+      return [cardFactValue(temperature), cardFactValue(humidity)].filter(Boolean);
+    }
+    if (kind === "water") return [active ? "Leak" : "Clear"];
+    if (kind === "vibration") return [active ? "Impact" : "Clear"];
+    if (kind === "motion") return [active ? "Motion" : "Clear"];
+    if (kind === "glass") return [active ? "Glass break" : "Clear"];
+    return [];
+  }
+
+  function deviceLucideIcon(device) {
+    if (device.control_type === "lock") return "lock";
+    if (device.control_type === "switch") return "power";
+    if (device.control_type === "thermostat") return "thermometer";
+    if (device.sensor_page === "water") return "droplet";
+    if (device.sensor_page === "climate") return "thermometer";
+    if (device.sensor_page === "vibration") return "activity";
+    if (device.sensor_page === "motion") return "footprints";
+    if (device.sensor_page === "glass") return "scan";
+    return "bell";
+  }
+
   function deviceIconClass(device) {
     if (device.kind === "camera") return "camera-thumb";
     if (device.control_type === "thermostat") return "climate-thumb";
@@ -329,9 +406,9 @@
       const record = assignments[device.id];
       if (record?.area) device.area = record.area;
     });
-    window.renderStationAreas?.(summary.areas);
+    window.renderStationAreas?.(summary.areas, summary.default_area);
     const catalogAreas = (window.stationDeviceCatalog || []).map((device) => `${device.id}:${device.area}`).join(",");
-    const signature = `${summary.devices.map((device) => `${device.id}:${device.online}:${device.area}:${device.status_label || ""}`).join(",")}|${(summary.areas || []).join("|")}|${catalogAreas}`;
+    const signature = `${pendingSwitch?.id || ""}:${pendingSwitch?.state || ""}:${pendingLock?.id || ""}:${pendingLock?.state || ""}|${summary.devices.map((device) => `${device.id}:${device.online}:${device.area}:${device.status_label || ""}:${device.lock_state || ""}:${device.switch_state || ""}:${device.battery ?? ""}:${cardSensorFacts(device).join("/")}:${(device.log || []).slice(-1)[0]?.time || ""}`).join(",")}|${(summary.areas || []).join("|")}|${catalogAreas}`;
     if (grid.dataset.signature === signature) return;
     grid.dataset.signature = signature;
     const catalogMarkup = window.stationCatalogMarkup?.() || "";
@@ -357,20 +434,25 @@
               <p>${escapeHtml(device.profile)} · ${escapeHtml(device.transport)}</p>
             </div>
             <div class="camera-surface-footer">
-              <button class="camera-area-button area-change" data-area-device="${escapeHtml(device.id)}" type="button">Area · ${escapeHtml(device.area)}</button>
+              <button class="camera-area-button area-change" data-area-device="${escapeHtml(device.id)}" type="button">Room · ${escapeHtml(device.area)}</button>
               <div class="device-card-actions"><button class="mini-button" data-view-target="live" type="button">Live</button><button class="control-panel-button" data-live-camera="${escapeHtml(device.primary_entity_id)}" type="button">Open</button></div>
             </div>
           </article>`;
       }
+      const batteryValue = batteryPercent(device.battery);
+      const batteryTone = batteryValue === null ? "" : batteryValue <= 20 ? "low" : batteryValue <= 50 ? "mid" : "high";
+      const battery = batteryValue === null ? "" : `<span class="device-battery ${batteryTone}">${batteryIcon(batteryValue)}${batteryValue}%</span>`;
+      const facts = cardSensorFacts(device);
+      const alert = facts.some((item) => /^(leak|impact|motion|glass break)$/i.test(item));
+      const factLine = facts.length ? `<p class="device-facts${alert ? " is-alert" : ""}">${escapeHtml(facts.join(" · "))}</p>` : "";
+      const control = cardControl(device);
+      const action = control
+        ? `<div class="device-card-action"><span>${escapeHtml(control.label)}</span><button class="card-switch${control.on ? " is-on" : ""}${control.loading ? " is-loading" : ""}" type="button" data-card-command="${escapeHtml(control.command)}" aria-label="${escapeHtml(control.aria)}" ${control.disabled ? "disabled" : ""}><i></i></button></div>`
+        : factLine;
       return `
-        <article class="device-card poc-zwave-card" data-device-id="${escapeHtml(device.id)}" data-area="${escapeHtml(device.area)}" data-protocol="Z-Wave" data-search="${escapeHtml(`${device.name} ${device.protocol} ${device.area} ${device.device_class}`.toLowerCase())}">
-          <div class="device-card-top"><div class="device-thumb ${deviceIconClass(device)}">${escapeHtml(device.icon || "Z")}</div><span class="device-status ${device.online ? "online" : "standby"}"><i></i>${escapeHtml(deviceStateLabel(device))}</span><button class="kebab" type="button">⋮</button></div>
-          <div class="poc-zwave-card-visual"><strong>${escapeHtml(device.device_class || "Paired node")}</strong><span>Node ${escapeHtml(String(device.node_id).padStart(3, "0"))} · ${escapeHtml(device.transport)}</span></div>
-          <h3>${escapeHtml(device.name)}</h3>
-          <p>${escapeHtml(device.area)} · Z-Wave JS</p>
-          <div class="device-area"><span>Area</span><strong>${escapeHtml(device.area)}</strong><button class="area-change" data-area-device="${escapeHtml(device.id)}" type="button">Change</button></div>
-          <div class="device-tags"><span>${escapeHtml(device.control_type === "unknown" ? "Node" : device.control_type)}</span><span>Z-Wave</span>${device.secure ? "<span>S2</span>" : ""}</div>
-          <div class="device-card-footer"><div><strong>${device.control_available ? "Controls ready" : "Limited access"}</strong><small>${escapeHtml(device.access_note)}</small></div><div class="device-card-actions"><button class="control-panel-button" data-zwave-device="${escapeHtml(device.id)}">Control panel</button></div></div>
+        <article class="device-card device-card-plain" data-zwave-device="${escapeHtml(device.id)}" data-area="${escapeHtml(device.area)}" data-protocol="Z-Wave" data-search="${escapeHtml(`${device.name} ${device.protocol} ${device.area} ${device.device_class}`.toLowerCase())}">
+          <div class="device-card-top"><span class="device-icon" aria-hidden="true"><i data-lucide="${deviceLucideIcon(device)}"></i></span><div class="device-card-identity"><h3>${escapeHtml(device.name)}</h3><p class="device-meta">${escapeHtml(lockDeviceType(device.device_class) || "Z-Wave")} · Node ${escapeHtml(String(device.node_id))}</p></div>${battery}</div>
+          ${action}
         </article>`;
     }).join("") + catalogMarkup;
     const catalog = window.stationDeviceCatalog || [];
@@ -384,6 +466,9 @@
       if (badge) badge.textContent = String(count);
     });
     window.filterStationDevices?.();
+    window.lucide?.createIcons({
+      attrs: { width: "20", height: "20", "stroke-width": "1.75" },
+    });
   }
 
   function attachStream(video, camera) {
@@ -582,7 +667,7 @@
         <div class="video-stream-fallback" hidden>Live stream connecting · snapshot remains available</div>
       </div>
       <div class="poc-control-facts">
-        <div><span>Area</span><strong>${escapeHtml(detail.area)}</strong></div>
+        <div><span>Room</span><strong>${escapeHtml(detail.area)}</strong></div>
         <div><span>Protocol</span><strong>${escapeHtml(detail.protocol)} / RTSP</strong></div>
         <div><span>Capabilities</span><strong>${detail.capabilities.length} normalized controls</strong></div>
       </div>`;
@@ -1864,7 +1949,7 @@
     const version = lockFeatureReadings(detail, "Version");
     const editable = [
       ["Device Name", "name", detail.name || ""],
-      ["Device Area", "area", detail.area || "Unassigned"],
+      ["Device Room", "area", detail.area || "Unassigned"],
     ].map(([label, field, value]) => `<button class="control-fact-row lock-info-edit" type="button" data-edit-info="${field}" data-info-value="${escapeHtml(value)}"><span>${escapeHtml(label)}</span><span class="lock-info-value"><b>${escapeHtml(value || "-")}</b>${lockInfoChevron()}</span></button>`).join("");
     const facts = [
       ["Node ID", detail.node_id],
@@ -1887,11 +1972,11 @@
 
   function openLockInfoDialog(detail, field, current) {
     document.querySelector(".lock-info-dialog")?.remove();
-    const title = field === "name" ? "Device Name" : "Device Area";
+    const title = field === "name" ? "Device Name" : "Device Room";
     const dialog = document.createElement("div");
     dialog.className = "modal-backdrop lock-user-dialog lock-info-dialog";
     const control = field === "area"
-      ? `<p>Choose an existing area.</p><select name="value" aria-label="Device Area">${stationAreaNames().map((area) => `<option${area === current ? " selected" : ""}>${escapeHtml(area)}</option>`).join("")}</select>`
+      ? `<p>Choose an existing room.</p><select name="value" aria-label="Device Room">${stationAreaNames().map((area) => `<option${area === current ? " selected" : ""}>${escapeHtml(area)}</option>`).join("")}</select>`
       : `<label>${title}<input name="value" maxlength="80" required value="${escapeHtml(current)}"></label>`;
     dialog.innerHTML = `<form class="lock-user-dialog-card"><button class="modal-close" type="button" data-close-info>×</button><h2>${title}</h2>${control}<div class="lock-user-form-actions"><button type="button" data-close-info>Cancel</button><button type="submit">Save</button></div></form>`;
     const form = dialog.querySelector("form");
@@ -2276,6 +2361,22 @@
       openCameraControl(button.dataset.liveCamera).catch((error) => console.error(error));
       return;
     }
+    const commandButton = event.target.closest("[data-card-command]");
+    if (commandButton) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      const deviceId = commandButton.closest("[data-zwave-device]")?.dataset.zwaveDevice;
+      const detail = state.summary?.devices.find((item) => item.id === deviceId && item.kind === "zwave");
+      if (!detail || commandButton.disabled) return;
+      const command = commandButton.dataset.cardCommand;
+      if (detail.control_type === "switch") pendingSwitch = { id: detail.id, state: command };
+      if (detail.control_type === "lock") pendingLock = { id: detail.id, state: command === "lock" ? "locked" : "unlocked" };
+      if (state.summary) renderDevices(state.summary);
+      if (detail.control_type === "switch") sendLiveSwitchCommand(detail, command);
+      if (detail.control_type === "lock") sendLiveLockCommand(detail, command);
+      watchCardState();
+      return;
+    }
     const zwaveButton = event.target.closest("[data-zwave-device]");
     if (zwaveButton) {
       event.stopImmediatePropagation();
@@ -2283,9 +2384,34 @@
     }
   }, true);
 
+  let cardWatchTimer = null;
+
+  function watchCardState() {
+    if (cardWatchTimer) return;
+    let tries = 0;
+    cardWatchTimer = window.setInterval(() => {
+      tries += 1;
+      if ((!pendingSwitch && !pendingLock) || tries > 8) {
+        window.clearInterval(cardWatchTimer);
+        cardWatchTimer = null;
+        return;
+      }
+      refresh();
+    }, 1000);
+  }
+
   async function refresh() {
     try {
       state.summary = await api("/api/station/summary");
+      const devices = state.summary.devices || [];
+      if (pendingSwitch) {
+        const match = devices.find((item) => item.id === pendingSwitch.id);
+        if (match && match.switch_state === pendingSwitch.state) pendingSwitch = null;
+      }
+      if (pendingLock) {
+        const match = devices.find((item) => item.id === pendingLock.id);
+        if (match && match.lock_state === pendingLock.state) pendingLock = null;
+      }
       renderStatus(state.summary);
       renderOverview(state.summary);
       renderDevices(state.summary);

@@ -63,15 +63,17 @@ def read_area_store() -> dict:
             areas.append(text)
     if not areas:
         areas = list(DEFAULT_AREAS)
-    elif "Unassigned" not in areas:
-        areas.append("Unassigned")
+    default = str(data.get("default") or "").strip()
+    if default not in areas:
+        default = areas[-1]
+        areas = [default, *[item for item in areas if item != default]]
     assignments = {}
     raw_assignments = data.get("assignments") if isinstance(data.get("assignments"), dict) else {}
     for key, value in raw_assignments.items():
         area = str(value).strip()
         if area in areas:
             assignments[str(key)] = area
-    return {"areas": areas, "assignments": assignments}
+    return {"areas": areas, "assignments": assignments, "default": default}
 
 
 def write_area_store(store: dict) -> None:
@@ -85,13 +87,13 @@ def device_area(device_id: str, fallback: str = "") -> str:
     if assigned:
         return assigned
     fallback = str(fallback or "").strip()
-    return fallback if fallback in store["areas"] else "Unassigned"
+    return fallback if fallback in store["areas"] else store["default"]
 
 
 def clean_area_name(value: object) -> str:
     name = str(value or "").strip()
     if not name or len(name) > 80:
-        raise ValueError("Area name must be 1 to 80 characters")
+        raise ValueError("Room name must be 1 to 80 characters")
     return name
 
 
@@ -99,55 +101,52 @@ def add_station_area(name: object) -> dict:
     store = read_area_store()
     area = clean_area_name(name)
     if area not in store["areas"]:
-        if store["areas"] and store["areas"][-1] == "Unassigned":
-            store["areas"].insert(-1, area)
-        else:
-            store["areas"].append(area)
+        store["areas"].append(area)
         write_area_store(store)
-    return {"areas": store["areas"]}
+    return {"areas": store["areas"], "default_area": store["default"]}
 
 
 def rename_station_area(previous: object, name: object) -> dict:
     store = read_area_store()
     source = clean_area_name(previous)
     target = clean_area_name(name)
-    if source == "Unassigned":
-        raise ValueError("Unassigned cannot be renamed")
     if source not in store["areas"]:
-        raise ValueError("Area not found")
+        raise ValueError("Room not found")
     if target != source:
         if target in store["areas"]:
-            raise ValueError("Area already exists")
+            raise ValueError("Room already exists")
         store["areas"] = [target if item == source else item for item in store["areas"]]
         store["assignments"] = {key: target if value == source else value for key, value in store["assignments"].items()}
+        if store.get("default") == source:
+            store["default"] = target
         write_area_store(store)
-    return {"areas": store["areas"]}
+    return {"areas": store["areas"], "default_area": store["default"]}
 
 
 def delete_station_area(name: object) -> dict:
     store = read_area_store()
     area = clean_area_name(name)
-    if area == "Unassigned":
-        raise ValueError("Unassigned cannot be removed")
+    if area == store.get("default"):
+        raise ValueError("The default room cannot be removed")
     if area not in store["areas"]:
-        raise ValueError("Area not found")
+        raise ValueError("Room not found")
     store["areas"] = [item for item in store["areas"] if item != area]
     store["assignments"] = {key: value for key, value in store["assignments"].items() if value != area}
     write_area_store(store)
-    return {"areas": store["areas"]}
+    return {"areas": store["areas"], "default_area": store["default"]}
 
 
 def assign_device_area(device_id: str, area: object) -> dict:
     store = read_area_store()
     name = clean_area_name(area)
     if name not in store["areas"]:
-        raise ValueError("Choose an existing area")
-    if name == "Unassigned":
+        raise ValueError("Choose an existing room")
+    if name == store.get("default"):
         store["assignments"].pop(device_id, None)
     else:
         store["assignments"][device_id] = name
     write_area_store(store)
-    return {"id": device_id, "area": name, "areas": store["areas"]}
+    return {"id": device_id, "area": name, "areas": store["areas"], "default_area": store["default"]}
 
 
 DIAGNOSTIC_EVENT_FILE = Path("/opt/xthings-station/data/zwave/notification-diagnostic.jsonl")
@@ -2269,7 +2268,7 @@ def delete_lock_user(node_id: int, user_id: int, command_classes: list[str]) -> 
 
 def set_node_device_info(node_id: int, payload: dict) -> dict:
     if "name" not in payload and "area" not in payload:
-        raise ValueError("Device name or area is required")
+        raise ValueError("Device name or room is required")
     result = {"node_id": node_id}
     if "name" in payload:
         name = str(payload.get("name") or "").strip()
@@ -2280,7 +2279,7 @@ def set_node_device_info(node_id: int, payload: dict) -> dict:
     if "area" in payload:
         area = str(payload.get("area") or "").strip()
         if len(area) > 80:
-            raise ValueError("Device area must be 80 characters or less")
+            raise ValueError("Device room must be 80 characters or less")
         zwave_command("node.set_location", {"nodeId": node_id, "location": area, "updateCC": False}, timeout=15)
         result["area"] = area or "Unassigned"
     return result
@@ -2907,6 +2906,7 @@ def zwave_network_state() -> dict | None:
                     "capabilities": capabilities,
                     "sensor_page": sensor_page_for(ws, node_id, command_classes) if control_type == "sensor" else None,
                     "features": device_features(node, command_classes),
+                    "log": read_device_log(node_id)[-8:] if control_type == "sensor" else [],
                     "statistics": {
                         "commands_tx": numeric_stat(node.get("statistics") or {}, "commandsTX"),
                         "commands_rx": numeric_stat(node.get("statistics") or {}, "commandsRX"),
@@ -3050,6 +3050,7 @@ def summary() -> dict:
         },
         "devices": devices,
         "areas": read_area_store()["areas"],
+        "default_area": read_area_store()["default"],
         "counts": {
             "devices": len(devices),
             "online": online,
