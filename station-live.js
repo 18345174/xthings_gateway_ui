@@ -766,12 +766,12 @@
   function lockActivityMarkup(detail) {
     const events = (detail.log || []).filter((item) => ["lock", "unlock", "alert", "fingerprint_add", "fingerprint_delete"].includes(item.kind)).slice().reverse();
     const rows = events.length
-      ? events.map((item) => {
-          const actor = lockEventActor(item);
-          const action = item.kind === "unlock" ? "Opened by" : item.kind === "lock" ? "Locked by" : item.kind === "fingerprint_add" ? "Added for" : item.kind === "fingerprint_delete" ? "Removed for" : "Reported by";
+      ? `<div class="lock-activity-head"><span></span><span>Operation</span><span>User</span><span>Method</span><span>Time</span></div>${events.map((item) => {
+          const name = String(item.user_name || "").trim();
+          const method = String(item.operation_method || "").trim();
           const marker = item.kind === "alert" || item.kind === "fingerprint_delete" ? "orange" : item.kind === "unlock" || item.kind === "fingerprint_add" ? "blue" : "green";
-          return `<div class="lock-activity-row"><span class="activity-marker ${marker}"></span><div><strong>${escapeHtml(lockEventTitle(item))}</strong><small>${escapeHtml(action)} ${escapeHtml(actor)} · ${escapeHtml(item.operation_method || "Unknown method")}</small></div><time>${escapeHtml(lockEventTime(item.time))}</time></div>`;
-        }).join("")
+          return `<div class="lock-activity-row"><span class="activity-marker ${marker}"></span><strong>${escapeHtml(lockEventTitle(item))}</strong><span>${escapeHtml(name || "-")}</span><span>${escapeHtml(method || "-")}</span><time>${escapeHtml(lockEventTime(item.time))}</time></div>`;
+        }).join("")}`
       : `<div class="lock-user-empty">No lock activity yet</div>`;
     return `<section class="control-card lock-user-card"><div class="control-card-heading"><div><h3>Activity</h3></div></div><div class="lock-activity-list">${rows}</div></section>`;
   }
