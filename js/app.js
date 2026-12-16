@@ -1282,6 +1282,7 @@ function renderWizardProfileReady(job) {
   $("#wizardProfileStep").innerHTML = `<div class="profile-ready">
     <div class="wizard-success"><span>✓</span><strong>Device added</strong><p>${state.wizardProtocol === "Matter" ? "Matter device is ready to name" : `Node ${escapeHtml(String(job.node_id || "").padStart(3, "0"))}${job.device_class ? ` · ${escapeHtml(job.device_class)}` : ""}`}</p></div>
     <label class="pair-field">Device name<input id="wizardDeviceName" maxlength="80" value="${escapeHtml(preset)}" placeholder="Enter a device name" /></label>
+    <label class="pair-field">Area<select id="wizardDeviceArea">${areaChoices().map((area) => `<option${area === (areaChoices().includes(job.area) ? job.area : "Unassigned") ? " selected" : ""}>${escapeArea(area)}</option>`).join("")}</select></label>
   </div>`;
   $("#wizardBack").disabled = false;
   $("#wizardBack").textContent = "Close";
@@ -1366,6 +1367,7 @@ async function startZwaveSearch() {
 
 async function saveWizardDeviceName() {
   const name = $("#wizardDeviceName")?.value.trim() || "";
+  const area = $("#wizardDeviceArea")?.value.trim() || "Unassigned";
   const nodeId = state.wizardJob?.node_id;
   if (!name) {
     showToast("Enter a device name");
@@ -1374,19 +1376,27 @@ async function saveWizardDeviceName() {
   $("#wizardNext").disabled = true;
   try {
     if (nodeId) {
-      await stationApi(`/api/station/zwave/nodes/${encodeURIComponent(nodeId)}/name`, {
+      await stationApi(`/api/station/zwave/node/${encodeURIComponent(nodeId)}/info`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name }),
       });
+      await stationApi(`/api/station/devices/${encodeURIComponent(`zwave-node-${nodeId}`)}/area`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ area }),
+      });
     }
-    if (state.wizardJob) state.wizardJob.name = name;
+    if (state.wizardJob) {
+      state.wizardJob.name = name;
+      state.wizardJob.area = area;
+    }
     closeModal($("#addDeviceModal"));
     window.dispatchEvent(new CustomEvent("station:refresh"));
     showToast(`${name} added`);
   } catch (error) {
     $("#wizardNext").disabled = false;
-    showToast(error.message || "The name was not saved");
+    showToast(error.message || "The device was not saved");
   }
 }
 
@@ -1495,6 +1505,7 @@ function closeModal(modal) {
     clearTimeout(state.wizardPollTimer);
     state.wizardPollTimer = null;
   }
+  if (modal?.id === "deviceControlModal") window.dismissStationLock?.();
   modal.hidden = true;
   if (!$$(".modal-backdrop:not([hidden])").length) document.body.style.overflow = "";
   if (modal?.id === "riskEventModal") {

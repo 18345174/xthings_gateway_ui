@@ -2361,6 +2361,55 @@ def set_zwave_lock(node_id: int, locked: bool) -> dict:
     return {"node_id": node_id, "locked": locked, "accepted": accepted}
 
 
+
+def read_socket_value(ws, node_id: int, command_class: int, prop: str, property_key: int | None = None):
+    value_id = {"commandClass": command_class, "endpoint": 0, "property": prop}
+    if property_key is not None:
+        value_id["propertyKey"] = property_key
+    message_id = f"station-value-{node_id}-{command_class}-{prop}-{property_key if property_key is not None else 'none'}"
+    ws.send(json.dumps({"messageId": message_id, "command": "node.get_value", "nodeId": node_id, "valueId": value_id}))
+    while True:
+        incoming = json.loads(ws.recv())
+        if incoming.get("messageId") != message_id:
+            continue
+        if not incoming.get("success"):
+            return None
+        result = incoming.get("result")
+        return result.get("value") if isinstance(result, dict) else None
+
+
+def sensor_page_for(ws, node_id: int, command_classes: set[str]) -> str:
+    """Choose a sensor page from interview data, not from received events."""
+    try:
+        if "Multilevel Sensor" in command_classes:
+            sensor_types = read_socket_value(ws, node_id, 49, "supportedSensorTypes")
+            if isinstance(sensor_types, list) and any(item in {1, 5} for item in sensor_types):
+                return "climate"
+        events: dict[int, set[int]] = {}
+        if "Notification" in command_classes:
+            types = read_socket_value(ws, node_id, 113, "supportedNotificationTypes")
+            if isinstance(types, list):
+                for type_id in types:
+                    if not isinstance(type_id, int):
+                        continue
+                    supported = read_socket_value(ws, node_id, 113, "supportedNotificationEvents", type_id)
+                    if isinstance(supported, list):
+                        events[type_id] = {item for item in supported if isinstance(item, int)}
+    except Exception:
+        return "notification"
+    home = events.get(7, set())
+    sensing = home & {1, 2, 5, 6, 7, 8, 9, 10}
+    if sensing == {10}:
+        return "vibration"
+    if home & {7, 8}:
+        return "motion"
+    if home & {5, 6}:
+        return "glass"
+    if 5 in events:
+        return "water"
+    return "notification"
+
+
 def zwave_network_state() -> dict | None:
     ws = None
     try:
@@ -2544,6 +2593,7 @@ def zwave_network_state() -> dict | None:
                     "access_note": access_note,
                     "command_classes": sorted(command_classes),
                     "capabilities": capabilities,
+                    "sensor_page": sensor_page_for(ws, node_id, command_classes) if control_type == "sensor" else None,
                     "features": device_features(node, command_classes),
                     "statistics": {
                         "commands_tx": numeric_stat(node.get("statistics") or {}, "commandsTX"),

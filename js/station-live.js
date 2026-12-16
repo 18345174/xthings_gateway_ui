@@ -603,6 +603,10 @@
       openLiveLockControl(detail);
       return;
     }
+    if (detail.control_type === "sensor") {
+      openLiveSensorControl(detail);
+      return;
+    }
     const modal = controlModal();
     const statusTone = detail.online ? "ready" : "offline";
     const controlMarkup = detail.control_type === "thermostat"
@@ -680,6 +684,130 @@
     return `<svg class="battery-icon ${tone}" viewBox="0 0 24 24" aria-hidden="true"><rect x="1.5" y="7" width="18" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"></rect><path d="M20.5 10h1.2a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1H20.5" fill="currentColor"></path>${width ? `<rect x="3.5" y="9" width="${width}" height="6" rx="1" fill="currentColor"></rect>` : ""}</svg>`;
   }
 
+  function sensorReadingValue(reading) {
+    const state = reading.state !== null && reading.state !== undefined && String(reading.state).trim() ? reading.state : reading.value;
+    if (state === null || state === undefined || state === "") return "";
+    if (/battery/i.test(String(reading.label || "")) && Number.isFinite(Number(state))) return `${state}%`;
+    return String(state);
+  }
+
+  function sensorEvents(detail) {
+    return (detail.log || []).filter((item) => ["notice", "alert", "lock", "unlock"].includes(item.kind)).slice().reverse();
+  }
+
+  function sensorKind(detail) {
+    const page = detail.sensor_page;
+    if (["climate", "vibration", "motion", "glass", "water", "notification"].includes(page)) return page;
+    return "notification";
+  }
+
+  function sensorAlarmActive(readings) {
+    return readings.some((item) => {
+      if (!/alarm type|alarm level|home security|sensor status/i.test(item.label)) return false;
+      const numeric = Number(String(item.value).replace(/[^\d.-]/g, ""));
+      if (Number.isFinite(numeric)) return numeric !== 0;
+      return !/idle|none|clear|^0$/i.test(String(item.value).trim());
+    });
+  }
+
+  function sensorControlMarkup(detail) {
+    const readings = [];
+    (detail.features || []).forEach((feature) => {
+      if (["Configuration", "Identity", "Version", "Firmware update"].includes(feature.title)) return;
+      (feature.readings || []).forEach((reading) => {
+        const value = sensorReadingValue(reading);
+        if (value) readings.push({ label: reading.label || feature.title, value });
+      });
+    });
+    const kind = sensorKind(detail);
+    const events = sensorEvents(detail);
+    const active = sensorAlarmActive(readings);
+    const battery = readings.find((item) => /battery level/i.test(item.label));
+    const temperature = readings.find((item) => /temperature/i.test(item.label));
+    const humidity = readings.find((item) => /humidity/i.test(item.label));
+    const latest = events[0];
+    const profiles = {
+      climate: ["Temperature", temperature?.value || humidity?.value || detail.status_label || "—", temperature ? "Temperature" : "Humidity"],
+      vibration: ["Vibration", active ? "Impact" : "Clear", "Vibration"],
+      motion: ["Motion", active ? "Motion" : "Clear", "Motion"],
+      glass: ["Glass break", active ? "Glass break" : "Clear", "Glass break"],
+      water: ["Water", active ? "Leak" : "Clear", "Water"],
+      notification: ["Sensor", detail.status_label || (detail.online ? "Online" : "Offline"), "Status"],
+    };
+    const [title, primaryValue, primaryLabel] = profiles[kind];
+    const metrics = kind === "climate"
+      ? [humidity, battery].filter((item) => item && item !== temperature)
+      : [battery, latest ? { label: "Last event", value: latest.message || latest.kind } : null].filter(Boolean);
+    const activity = events.length
+      ? events.map((item) => `<div class="control-activity-row"><span class="activity-marker ${active && item === latest ? "orange" : "green"}"></span><div><strong>${escapeHtml(item.message || item.kind)}</strong><small>${escapeHtml(title)}</small></div><time>${escapeHtml(String(item.time || "").replace("T", " ").replace(/Z$/, ""))}</time></div>`).join("")
+      : `<p class="control-note">No activity yet</p>`;
+    return `<div class="control-capability-grid sensor-control-grid"><section class="control-card primary-control"><div class="control-card-heading"><div><h3>${escapeHtml(title)}</h3></div></div><div class="climate-reading"><strong>${escapeHtml(primaryValue)}</strong><span>${escapeHtml(primaryLabel)}</span></div>${metrics.length ? `<div class="metric-pair">${metrics.map((item) => `<div><span>${escapeHtml(item.label)}</span><strong>${escapeHtml(item.value)}</strong></div>`).join("")}</div>` : ""}</section><section class="control-card"><div class="control-card-heading"><div><h3>Recent activity</h3></div></div><div class="control-event-scroll">${activity}</div></section></div>`;
+  }
+
+  function paintDeviceChrome(detail) {
+    const modal = document.getElementById("deviceControlModal");
+    if (!modal) return;
+    modal.dataset.lockDevice = detail.id;
+    modal.dataset.lockNode = String(detail.node_id);
+    modal.dataset.lockSignature = lockViewSignature(detail);
+    const battery = Number.isFinite(Number(detail.battery)) ? `Battery ${detail.battery}%` : "Battery unavailable";
+    const title = document.getElementById("controlDeviceTitle");
+    const subtitle = document.getElementById("controlDeviceSubtitle");
+    const status = document.getElementById("controlStatusBar");
+    if (title) title.textContent = detail.name || "Z-Wave device";
+    if (subtitle) {
+      subtitle.textContent = "";
+      subtitle.hidden = true;
+    }
+    if (status) {
+      status.innerHTML = `<span class="${detail.online ? "control-online" : ""}"><i></i>${escapeHtml(detail.online ? "Online" : "Offline")}</span><span class="control-battery">${batteryIcon(detail.battery)}${escapeHtml(battery)}</span><small>${escapeHtml(detail.area || "Unassigned")}</small>`;
+    }
+    document.querySelectorAll("#deviceControlModal [data-control-tab]").forEach((button) => {
+      button.hidden = button.dataset.controlTab === "user" && detail.control_type !== "lock";
+      button.classList.toggle("selected", button.dataset.controlTab === lockPanelView);
+    });
+  }
+
+  function paintLiveSensorControl(detail) {
+    const content = document.getElementById("controlPanelContent");
+    if (!content) return;
+    if (lockPanelView === "user") lockPanelView = "control";
+    paintDeviceChrome(detail);
+    if (lockPanelView === "activity") {
+      content.innerHTML = lockActivityMarkup(detail);
+      return;
+    }
+    if (lockPanelView === "info") {
+      content.innerHTML = lockInfoMarkup(detail);
+      bindLockInfo(detail);
+      return;
+    }
+    if (lockPanelView === "settings") {
+      content.innerHTML = lockSettingsMarkup(detail);
+      bindLockSettings(detail);
+      return;
+    }
+    content.innerHTML = sensorControlMarkup(detail);
+  }
+
+  function paintLiveDeviceControl(detail) {
+    if (detail.control_type === "sensor") paintLiveSensorControl(detail);
+    else paintLiveLockControl(detail);
+  }
+
+  function openLiveSensorControl(detail) {
+    if (typeof openControlForDevice !== "function") {
+      showPocNotice("The sensor page is not available");
+      return;
+    }
+    allowOpenLockMemory();
+    lockPanelView = "control";
+    ensureLockTabs();
+    openControlForDevice(detail.id);
+    ensureLockPolling();
+    refreshLiveLockDetail(detail.id, detail.node_id).catch((error) => console.error(error));
+  }
+
   function paintLiveLockControl(detail) {
     const modal = document.getElementById("deviceControlModal");
     const content = document.getElementById("controlPanelContent");
@@ -710,6 +838,7 @@
       status.innerHTML = `<span class="${detail.online ? "control-online" : ""}"><i></i>${escapeHtml(detail.online ? "Online" : "Offline")}</span><span class="control-battery">${batteryIcon(detail.battery)}${escapeHtml(battery)}</span><small>${escapeHtml(detail.area || "Unassigned")}</small>`;
     }
     document.querySelectorAll("#deviceControlModal [data-control-tab]").forEach((button) => {
+      button.hidden = false;
       button.classList.toggle("selected", button.dataset.controlTab === lockPanelView);
     });
     syncFingerprintCapture(detail);
@@ -1291,7 +1420,7 @@
         modal.dataset.lockSignature = "";
         rememberOpenLock();
         const cached = lockDetailCache.get(modal.dataset.lockDevice);
-        if (cached) paintLiveLockControl(cached);
+        if (cached) paintLiveDeviceControl(cached);
       });
     });
     const modal = document.getElementById("deviceControlModal");
@@ -1300,7 +1429,53 @@
     }
   }
 
+  let lockExplicitlyClosed = false;
+
+  function lockWasDismissed() {
+    if (lockExplicitlyClosed) return true;
+    try {
+      return sessionStorage.getItem("station-lock-dismissed") === "1";
+    } catch {
+      return false;
+    }
+  }
+
+  function allowOpenLockMemory() {
+    lockExplicitlyClosed = false;
+    try {
+      sessionStorage.removeItem("station-lock-dismissed");
+    } catch {
+      /* Private browsing can block session storage. */
+    }
+  }
+
+  function dismissOpenLock() {
+    lockExplicitlyClosed = true;
+    const modal = document.getElementById("deviceControlModal");
+    if (modal) {
+      delete modal.dataset.lockDevice;
+      delete modal.dataset.lockNode;
+      delete modal.dataset.lockSignature;
+    }
+    try {
+      sessionStorage.setItem("station-lock-dismissed", "1");
+      sessionStorage.removeItem("station-open-lock");
+    } catch {
+      /* Private browsing can block session storage. */
+    }
+  }
+
+  window.dismissStationLock = dismissOpenLock;
+
   function rememberOpenLock() {
+    if (lockWasDismissed()) {
+      try {
+        sessionStorage.removeItem("station-open-lock");
+      } catch {
+        /* Private browsing can block session storage. */
+      }
+      return;
+    }
     const modal = document.getElementById("deviceControlModal");
     try {
       if (!modal || modal.hidden || !modal.dataset.lockDevice) {
@@ -1326,11 +1501,12 @@
     } catch {
       saved = null;
     }
-    if (!saved?.id) {
+    if (!saved?.id || lockWasDismissed()) {
+      try { sessionStorage.removeItem("station-open-lock"); } catch { /* ignore */ }
       restoreOpenLock.done = true;
       return;
     }
-    const device = state.summary?.devices.find((item) => item.id === saved.id && item.control_type === "lock");
+    const device = state.summary?.devices.find((item) => item.id === saved.id && (item.control_type === "lock" || item.control_type === "sensor"));
     if (!device) {
       try { sessionStorage.removeItem("station-open-lock"); } catch { /* ignore */ }
       restoreOpenLock.done = true;
@@ -1338,7 +1514,11 @@
     }
     if (["control", "activity", "user", "info", "settings"].includes(saved.tab)) lockPanelView = saved.tab;
     restoreOpenLock.done = true;
+    allowOpenLockMemory();
+    ensureLockTabs();
     if (window.renderStationDeviceControl(device.id)) openModal("#deviceControlModal");
+    ensureLockPolling();
+    refreshLiveLockDetail(device.id, device.node_id).catch((error) => console.error(error));
   }
 
 
@@ -1645,7 +1825,7 @@
     const prints = (detail.fingerprints || []).map((item) => `${item.user_id}:${item.slot}`).join(",");
     const learning = detail.fingerprint_learning || {};
     const settings = lockFeatureReadings(detail, "Configuration").map((item) => `${item.parameter}:${item.value}`).join(",");
-    return `${detail.id}|${detail.name || ""}|${detail.area || ""}|${lockPanelView}|${state}|${detail.online}|${detail.battery}|${users}|${prints}|${learning.status || ""}|${learning.user_id ?? ""}|${learning.steps_remaining ?? ""}|${settings}|${events}`;
+    return `${detail.id}|${detail.name || ""}|${detail.area || ""}|${detail.sensor_page || ""}|${lockPanelView}|${state}|${detail.online}|${detail.battery}|${users}|${prints}|${learning.status || ""}|${learning.user_id ?? ""}|${learning.steps_remaining ?? ""}|${settings}|${events}`;
   }
 
   async function refreshLiveLockDetail(deviceId, nodeId) {
@@ -1654,7 +1834,7 @@
     if (!modal || modal.hidden || modal.dataset.lockDevice !== deviceId) return null;
     if (pendingLock && pendingLock.id === detail.id && detail.lock_state === pendingLock.state) pendingLock = null;
     if (modal.dataset.lockSignature === lockViewSignature(detail)) return detail;
-    paintLiveLockControl(detail);
+    paintLiveDeviceControl(detail);
     return detail;
   }
 
@@ -1684,6 +1864,7 @@
       return;
     }
     if (pendingLock && pendingLock.id !== detail.id) pendingLock = null;
+    allowOpenLockMemory();
     lockPanelView = "control";
     ensureLockTabs();
     openControlForDevice(detail.id);
@@ -1720,13 +1901,13 @@
   }
 
   window.renderStationDeviceControl = (deviceId) => {
-    const detail = state.summary?.devices.find((item) => item.id === deviceId && item.kind === "zwave" && item.control_type === "lock");
+    const detail = state.summary?.devices.find((item) => item.id === deviceId && item.kind === "zwave" && (item.control_type === "lock" || item.control_type === "sensor"));
     if (!detail) {
       const modal = document.getElementById("deviceControlModal");
       if (modal) delete modal.dataset.lockDevice;
       return false;
     }
-    paintLiveLockControl(detail);
+    paintLiveDeviceControl(detail);
     return true;
   };
 
@@ -1777,7 +1958,7 @@
       restoreOpenLock();
       const modal = document.getElementById("deviceControlModal");
       const lockId = modal && !modal.hidden ? modal.dataset.lockDevice : "";
-      const openLock = lockId && state.summary.devices.find((item) => item.id === lockId && item.control_type === "lock");
+      const openLock = lockId && state.summary.devices.find((item) => item.id === lockId && (item.control_type === "lock" || item.control_type === "sensor"));
       if (openLock) refreshLiveLockDetail(openLock.id, openLock.node_id).catch((error) => console.error(error));
     } catch (error) {
       document.body.dataset.stationApi = "offline";
