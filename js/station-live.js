@@ -710,6 +710,18 @@
     });
   }
 
+  function sensorEventAge(value) {
+    const created = new Date(String(value || "").replace(/([+-]\d{2})(\d{2})$/, "$1:$2"));
+    return Number.isNaN(created.getTime()) ? Number.POSITIVE_INFINITY : Date.now() - created.getTime();
+  }
+
+  function recentSensorNotice(detail) {
+    const notices = (detail.log || []).filter((item) => item.kind === "notice" || item.kind === "alert");
+    const latest = notices[notices.length - 1];
+    if (!latest) return "";
+    return sensorEventAge(latest.time) <= 60000 ? "recent" : "idle";
+  }
+
   function sensorControlMarkup(detail) {
     const readings = [];
     (detail.features || []).forEach((feature) => {
@@ -721,7 +733,7 @@
     });
     const kind = sensorKind(detail);
     const events = sensorEvents(detail);
-    const active = sensorAlarmActive(readings);
+    const active = sensorAlarmActive(readings) || recentSensorNotice(detail) === "recent";
     const battery = readings.find((item) => /battery level/i.test(item.label));
     const temperature = readings.find((item) => /temperature/i.test(item.label));
     const humidity = readings.find((item) => /humidity/i.test(item.label));
@@ -739,9 +751,19 @@
       ? [humidity, battery].filter((item) => item && item !== temperature)
       : [battery, latest ? { label: "Last event", value: latest.message || latest.kind } : null].filter(Boolean);
     const activity = events.length
-      ? events.map((item) => `<div class="control-activity-row"><span class="activity-marker ${active && item === latest ? "orange" : "green"}"></span><div><strong>${escapeHtml(item.message || item.kind)}</strong><small>${escapeHtml(title)}</small></div><time>${escapeHtml(String(item.time || "").replace("T", " ").replace(/Z$/, ""))}</time></div>`).join("")
+      ? events.map((item) => `<div class="control-activity-row"><span class="activity-marker ${active && item === latest ? "orange" : "green"}"></span><div><strong>${escapeHtml(item.message || item.kind)}</strong><small>${escapeHtml(title)}</small></div><time>${escapeHtml(lockEventTime(item.time))}</time></div>`).join("")
       : `<p class="control-note">No activity yet</p>`;
     return `<div class="control-capability-grid sensor-control-grid"><section class="control-card primary-control"><div class="control-card-heading"><div><h3>${escapeHtml(title)}</h3></div></div><div class="climate-reading"><strong>${escapeHtml(primaryValue)}</strong><span>${escapeHtml(primaryLabel)}</span></div>${metrics.length ? `<div class="metric-pair">${metrics.map((item) => `<div><span>${escapeHtml(item.label)}</span><strong>${escapeHtml(item.value)}</strong></div>`).join("")}</div>` : ""}</section><section class="control-card"><div class="control-card-heading"><div><h3>Recent activity</h3></div></div><div class="control-event-scroll">${activity}</div></section></div>`;
+  }
+
+  function controlLinkLabel(detail) {
+    if (detail.status_label === "Asleep") return "Asleep";
+    return detail.online ? "Online" : "Offline";
+  }
+
+  function controlLinkClass(detail) {
+    if (detail.status_label === "Asleep") return "control-asleep";
+    return detail.online ? "control-online" : "control-offline";
   }
 
   function paintDeviceChrome(detail) {
@@ -760,7 +782,7 @@
       subtitle.hidden = true;
     }
     if (status) {
-      status.innerHTML = `<span class="${detail.online ? "control-online" : ""}"><i></i>${escapeHtml(detail.online ? "Online" : "Offline")}</span><span class="control-battery">${batteryIcon(detail.battery)}${escapeHtml(battery)}</span><small>${escapeHtml(detail.area || "Unassigned")}</small>`;
+      status.innerHTML = `<span class="${controlLinkClass(detail)}"><i></i>${escapeHtml(controlLinkLabel(detail))}</span><span class="control-battery">${batteryIcon(detail.battery)}${escapeHtml(battery)}</span><small>${escapeHtml(detail.area || "Unassigned")}</small>`;
     }
     document.querySelectorAll("#deviceControlModal [data-control-tab]").forEach((button) => {
       button.hidden = button.dataset.controlTab === "user" && detail.control_type !== "lock";
@@ -768,9 +790,23 @@
     });
   }
 
+  function retainDeviceDetail(detail) {
+    const cached = lockDetailCache.get(detail.id);
+    if (cached) {
+      if ((!Array.isArray(detail.log) || detail.log.length === 0) && cached.log?.length) detail = { ...detail, log: cached.log };
+      if (!detail.sensor_page && cached.sensor_page) detail = { ...detail, sensor_page: cached.sensor_page };
+      if (!Array.isArray(detail.features) && Array.isArray(cached.features)) detail = { ...detail, features: cached.features };
+    }
+    if ((Array.isArray(detail.log) && detail.log.length) || Array.isArray(detail.users) || Array.isArray(detail.features)) {
+      lockDetailCache.set(detail.id, detail);
+    }
+    return detail;
+  }
+
   function paintLiveSensorControl(detail) {
     const content = document.getElementById("controlPanelContent");
     if (!content) return;
+    detail = retainDeviceDetail(detail);
     if (lockPanelView === "user") lockPanelView = "control";
     paintDeviceChrome(detail);
     if (lockPanelView === "activity") {
@@ -835,7 +871,7 @@
       subtitle.hidden = true;
     }
     if (status) {
-      status.innerHTML = `<span class="${detail.online ? "control-online" : ""}"><i></i>${escapeHtml(detail.online ? "Online" : "Offline")}</span><span class="control-battery">${batteryIcon(detail.battery)}${escapeHtml(battery)}</span><small>${escapeHtml(detail.area || "Unassigned")}</small>`;
+      status.innerHTML = `<span class="${controlLinkClass(detail)}"><i></i>${escapeHtml(controlLinkLabel(detail))}</span><span class="control-battery">${batteryIcon(detail.battery)}${escapeHtml(battery)}</span><small>${escapeHtml(detail.area || "Unassigned")}</small>`;
     }
     document.querySelectorAll("#deviceControlModal [data-control-tab]").forEach((button) => {
       button.hidden = false;
@@ -1825,7 +1861,7 @@
     const prints = (detail.fingerprints || []).map((item) => `${item.user_id}:${item.slot}`).join(",");
     const learning = detail.fingerprint_learning || {};
     const settings = lockFeatureReadings(detail, "Configuration").map((item) => `${item.parameter}:${item.value}`).join(",");
-    return `${detail.id}|${detail.name || ""}|${detail.area || ""}|${detail.sensor_page || ""}|${lockPanelView}|${state}|${detail.online}|${detail.battery}|${users}|${prints}|${learning.status || ""}|${learning.user_id ?? ""}|${learning.steps_remaining ?? ""}|${settings}|${events}`;
+    return `${detail.id}|${detail.name || ""}|${detail.area || ""}|${detail.sensor_page || ""}|${lockPanelView}|${state}|${detail.online}|${detail.status_label || ""}|${detail.battery}|${users}|${prints}|${learning.status || ""}|${learning.user_id ?? ""}|${learning.steps_remaining ?? ""}|${settings}|${events}|${recentSensorNotice(detail)}`;
   }
 
   async function refreshLiveLockDetail(deviceId, nodeId) {
