@@ -703,16 +703,27 @@
 
   function sensorAlarmActive(readings) {
     return readings.some((item) => {
-      if (!/alarm type|alarm level|home security|sensor status/i.test(item.label)) return false;
-      const numeric = Number(String(item.value).replace(/[^\d.-]/g, ""));
-      if (Number.isFinite(numeric)) return numeric !== 0;
-      return !/idle|none|clear|^0$/i.test(String(item.value).trim());
+      if (!/alarm type|alarm level|home security|^sensor status$/i.test(item.label)) return false;
+      const text = String(item.value).trim();
+      if (/idle|none|clear|^0$/i.test(text)) return false;
+      if (/^-?\d+(?:\.\d+)?$/.test(text)) return Number(text) !== 0;
+      return true;
     });
   }
 
   function sensorEventAge(value) {
     const created = new Date(String(value || "").replace(/([+-]\d{2})(\d{2})$/, "$1:$2"));
     return Number.isNaN(created.getTime()) ? Number.POSITIVE_INFINITY : Date.now() - created.getTime();
+  }
+
+  function sensorDisplayActive(detail, kind, readings, events) {
+    if (kind === "water") {
+      const latest = events.find((item) => /water leak (detected|cleared)/i.test(String(item.message || "")));
+      if (latest && /cleared/i.test(String(latest.message || ""))) return false;
+      if (latest && /detected/i.test(String(latest.message || ""))) return true;
+      return sensorAlarmActive(readings);
+    }
+    return sensorAlarmActive(readings) || recentSensorNotice(detail) === "recent";
   }
 
   function recentSensorNotice(detail) {
@@ -728,16 +739,25 @@
       if (["Configuration", "Identity", "Version", "Firmware update"].includes(feature.title)) return;
       (feature.readings || []).forEach((reading) => {
         const value = sensorReadingValue(reading);
-        if (value) readings.push({ label: reading.label || feature.title, value });
+        if (value) readings.push({ label: reading.label || feature.title, value, unit: typeof reading.unit === "string" ? reading.unit : "" });
       });
     });
     const kind = sensorKind(detail);
     const events = sensorEvents(detail);
-    const active = sensorAlarmActive(readings) || recentSensorNotice(detail) === "recent";
+    const active = sensorDisplayActive(detail, kind, readings, events);
     const battery = readings.find((item) => /battery level/i.test(item.label));
     const temperature = readings.find((item) => /temperature/i.test(item.label));
     const humidity = readings.find((item) => /humidity/i.test(item.label));
     const latest = events[0];
+    const withUnit = (item) => {
+      if (!item) return "";
+      const unit = String(item.unit || "");
+      const value = String(item.value);
+      if (!unit || value.includes(unit)) return value;
+      return unit.startsWith("°") || unit === "%" ? `${value}${unit}` : `${value} ${unit}`;
+    };
+    if (temperature) temperature.value = withUnit(temperature);
+    if (humidity) humidity.value = withUnit(humidity);
     const profiles = {
       climate: ["Temperature", temperature?.value || humidity?.value || detail.status_label || "—", temperature ? "Temperature" : "Humidity"],
       vibration: ["Vibration", active ? "Impact" : "Clear", "Vibration"],
@@ -958,7 +978,7 @@
           const marker = item.kind === "alert" || item.kind === "fingerprint_delete" || (item.kind === "notice" && /tamper/i.test(item.message || "")) ? "orange" : item.kind === "unlock" || item.kind === "fingerprint_add" || item.kind === "notice" ? "blue" : "green";
           return `<div class="lock-activity-row"><span class="activity-marker ${marker}"></span><strong>${escapeHtml(lockEventTitle(item))}</strong><span>${escapeHtml(name || "-")}</span><span>${escapeHtml(method || "-")}</span><time>${escapeHtml(lockEventTime(item.time))}</time></div>`;
         }).join("")}`
-      : `<div class="lock-user-empty">No lock activity yet</div>`;
+      : `<div class="lock-user-empty">${detail.control_type === "sensor" ? "No activity yet" : "No lock activity yet"}</div>`;
     return `<section class="control-card lock-user-card"><div class="control-card-heading"><div><h3>Activity</h3></div></div><div class="lock-activity-list">${rows}</div></section>`;
   }
 
@@ -1790,8 +1810,18 @@
     return `<input data-setting-value type="number" inputmode="numeric" value="${Number.isFinite(value) ? value : ""}"${minAttr}${maxAttr}>`;
   }
 
+  const pendingConfig = new Map();
+
   function lockSettingsMarkup(detail) {
-    const readings = lockFeatureReadings(detail, "Configuration").filter((item) => item.writeable && Number.isInteger(item.parameter));
+    const readings = lockFeatureReadings(detail, "Configuration").filter((item) => item.writeable && Number.isInteger(item.parameter)).map((item) => {
+      const key = `${detail.node_id}:${item.parameter}`;
+      if (!pendingConfig.has(key)) return item;
+      if (Number(item.value) === pendingConfig.get(key)) {
+        pendingConfig.delete(key);
+        return item;
+      }
+      return { ...item, value: pendingConfig.get(key) };
+    });
     const rows = readings.length
       ? readings.map((item) => {
           const help = lockSettingHelp(item);
@@ -1814,7 +1844,9 @@
     });
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(payload.error || payload.message || "Unable to save setting");
-    showPocNotice("Setting saved");
+    if (payload.queued) pendingConfig.set(`${detail.node_id}:${parameter}`, value);
+    else pendingConfig.delete(`${detail.node_id}:${parameter}`);
+    showPocNotice(payload.queued ? "Device is asleep. This setting will be sent the next time it wakes." : "Setting saved");
     const modal = document.getElementById("deviceControlModal");
     if (modal) modal.dataset.lockSignature = "";
     await refreshLiveLockDetail(detail.id, detail.node_id);
@@ -1861,7 +1893,8 @@
     const prints = (detail.fingerprints || []).map((item) => `${item.user_id}:${item.slot}`).join(",");
     const learning = detail.fingerprint_learning || {};
     const settings = lockFeatureReadings(detail, "Configuration").map((item) => `${item.parameter}:${item.value}`).join(",");
-    return `${detail.id}|${detail.name || ""}|${detail.area || ""}|${detail.sensor_page || ""}|${lockPanelView}|${state}|${detail.online}|${detail.status_label || ""}|${detail.battery}|${users}|${prints}|${learning.status || ""}|${learning.user_id ?? ""}|${learning.steps_remaining ?? ""}|${settings}|${events}|${recentSensorNotice(detail)}`;
+    const readings = (detail.features || []).flatMap((feature) => (feature.readings || []).map((item) => `${feature.title}:${item.label}:${item.value}:${item.state}:${item.unit}`)).join(",");
+    return `${detail.id}|${detail.name || ""}|${detail.area || ""}|${detail.sensor_page || ""}|${lockPanelView}|${state}|${detail.online}|${detail.status_label || ""}|${detail.battery}|${users}|${prints}|${learning.status || ""}|${learning.user_id ?? ""}|${learning.steps_remaining ?? ""}|${settings}|${readings}|${events}|${recentSensorNotice(detail)}`;
   }
 
   async function refreshLiveLockDetail(deviceId, nodeId) {

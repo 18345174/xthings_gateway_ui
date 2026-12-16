@@ -1265,6 +1265,9 @@ def safe_device_reading(value: dict) -> dict | None:
         "value": shown,
         "state": state_label if isinstance(state_label, str) else None,
     }
+    unit = metadata.get("unit")
+    if isinstance(unit, str) and unit.strip():
+        result["unit"] = unit.strip()[:16]
     if "propertyKey" in value and isinstance(value.get("propertyKey"), (int, str)):
         result["property_key"] = value.get("propertyKey")
     if value.get("commandClass") == 112:
@@ -1716,6 +1719,17 @@ def notice_from_notification_value(args: dict) -> tuple[str, str] | None:
         return ("Power on", "Power Management") if code == 1 else None
     if "Home Security" in names:
         return ("Tamper, invalid code", "Home Security") if code == 4 else None
+    if "Sensor status" in names or "Water Alarm" in names:
+        if code in (1, 2):
+            return ("Water leak detected", "Water Alarm")
+        if code == 0:
+            try:
+                previous = int(args.get("prevValue"))
+            except (TypeError, ValueError):
+                previous = None
+            if previous in (1, 2):
+                return ("Water leak cleared", "Water Alarm")
+        return None
     return None
 
 
@@ -2267,7 +2281,51 @@ def set_node_device_info(node_id: int, payload: dict) -> dict:
     return result
 
 
-def set_zwave_configuration(node_id: int, parameter: object, value: object, readings: list[dict] | None = None, property_key: object = None) -> dict:
+_config_delivery: dict[tuple, dict] = {}
+_config_delivery_lock = threading.Lock()
+
+
+def deliver_queued_configuration(node_id: int, parameter_id: int, key: int | None) -> None:
+    token = (node_id, parameter_id, key)
+    while True:
+        with _config_delivery_lock:
+            pending = _config_delivery.get(token)
+            if not pending:
+                return
+            numeric = pending["value"]
+            pending["sent"] = numeric
+        value_id = {"commandClass": 112, "endpoint": 0, "property": parameter_id}
+        if key is not None:
+            value_id["propertyKey"] = key
+        try:
+            zwave_command("node.set_value", {"nodeId": node_id, "valueId": value_id, "value": numeric}, timeout=86_400)
+            append_device_log(node_id, "command", f"Configuration parameter {parameter_id} updated")
+        except Exception:
+            append_device_log(node_id, "alert", f"Configuration parameter {parameter_id} was not confirmed")
+        with _config_delivery_lock:
+            pending = _config_delivery.get(token)
+            if not pending or pending.get("sent") == pending.get("value"):
+                _config_delivery.pop(token, None)
+                return
+
+
+def queue_configuration_delivery(node_id: int, parameter_id: int, key: int | None, numeric: int) -> None:
+    token = (node_id, parameter_id, key)
+    with _config_delivery_lock:
+        pending = _config_delivery.get(token)
+        if pending:
+            pending["value"] = numeric
+            return
+        _config_delivery[token] = {"value": numeric, "sent": None}
+    threading.Thread(
+        target=deliver_queued_configuration,
+        args=(node_id, parameter_id, key),
+        name=f"config-queue-{node_id}-{parameter_id}",
+        daemon=True,
+    ).start()
+
+
+def set_zwave_configuration(node_id: int, parameter: object, value: object, readings: list[dict] | None = None, property_key: object = None, asleep: bool = False) -> dict:
     try:
         parameter_id = int(parameter)
     except (TypeError, ValueError) as error:
@@ -2294,6 +2352,10 @@ def set_zwave_configuration(node_id: int, parameter: object, value: object, read
         raise ValueError("Configuration value is below the minimum")
     if isinstance(maximum, (int, float)) and not isinstance(maximum, bool) and numeric > maximum:
         raise ValueError("Configuration value is above the maximum")
+    if asleep:
+        queue_configuration_delivery(node_id, parameter_id, key, numeric)
+        append_device_log(node_id, "command", f"Configuration parameter {parameter_id} queued until wake")
+        return {"node_id": node_id, "parameter": parameter_id, "value": numeric, "accepted": True, "queued": True}
     result = zwave_command(
         "node.set_value",
         {
@@ -2304,7 +2366,7 @@ def set_zwave_configuration(node_id: int, parameter: object, value: object, read
         timeout=30,
     )
     append_device_log(node_id, "command", f"Configuration parameter {parameter_id} updated")
-    return {"node_id": node_id, "parameter": parameter_id, "value": numeric, "accepted": True, "result": result}
+    return {"node_id": node_id, "parameter": parameter_id, "value": numeric, "accepted": True, "queued": False, "result": result}
 
 
 def switch_state_from_node(node: dict) -> str:
@@ -3159,7 +3221,7 @@ class Handler(SimpleHTTPRequestHandler):
                     self.send_error_json(HTTPStatus.CONFLICT, "This device does not expose Configuration CC")
                     return
                 readings = next((feature.get("readings") or [] for feature in device.get("features") or [] if feature.get("id") == "configuration"), [])
-                result = set_zwave_configuration(node_id, payload.get("parameter"), payload.get("value"), readings, payload.get("property_key"))
+                result = set_zwave_configuration(node_id, payload.get("parameter"), payload.get("value"), readings, payload.get("property_key"), device.get("status_label") == "Asleep")
             except ValueError as error:
                 self.send_error_json(HTTPStatus.BAD_REQUEST, str(error))
             except RuntimeError as error:
