@@ -839,7 +839,6 @@
       const data = new FormData(form);
       const nextName = String(data.get("name") || "").trim();
       const nextPin = String(data.get("pin") || "");
-      form.querySelector("input[name='pin']").value = "";
       const submit = form.querySelector("[type='submit']");
       if (submit) submit.disabled = true;
       try {
