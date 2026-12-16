@@ -1808,6 +1808,11 @@ def record_lock_notification(message: dict) -> None:
                 text, method = notice
                 append_device_log(node_id, "notice", text, method, None)
                 return
+            if args.get("commandClass") in (37, "37") and args.get("property") == "currentValue":
+                reported = switch_reported_bool(args.get("newValue"))
+                if reported is not None and reported != switch_reported_bool(args.get("prevValue")):
+                    record_switch_notice(node_id, reported)
+                    return
         label = args.get("label")
         if not isinstance(label, str) or not label.strip():
             label = event.get("event") or "Device event"
@@ -2380,6 +2385,25 @@ def switch_state_from_node(node: dict) -> str:
     return "unknown"
 
 
+_switch_notice_at: dict[int, tuple[float, bool]] = {}
+
+
+def switch_reported_bool(value: object) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    if value in (0, 255):
+        return value == 255
+    return None
+
+
+def record_switch_notice(node_id: int, on: bool) -> None:
+    recent = _switch_notice_at.get(node_id)
+    if recent and recent[1] is bool(on) and time.monotonic() - recent[0] < 8:
+        return
+    _switch_notice_at[node_id] = (time.monotonic(), bool(on))
+    append_device_log(node_id, "notice", "Turned on" if on else "Turned off", "Switch")
+
+
 def set_zwave_switch(node_id: int, on: bool) -> dict:
     network = zwave_network_state() or {}
     device = next((item for item in network.get("devices", []) if item.get("node_id") == node_id), None)
@@ -2396,7 +2420,7 @@ def set_zwave_switch(node_id: int, on: bool) -> dict:
         },
         timeout=20,
     )
-    append_device_log(node_id, "command", "打开开关" if on else "关闭开关")
+    record_switch_notice(node_id, bool(on))
     return {"node_id": node_id, "on": bool(on), "accepted": True, "result": result}
 
 

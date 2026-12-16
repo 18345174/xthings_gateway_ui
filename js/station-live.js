@@ -607,6 +607,10 @@
       openLiveSensorControl(detail);
       return;
     }
+    if (detail.control_type === "switch") {
+      openLiveSwitchControl(detail);
+      return;
+    }
     const modal = controlModal();
     const statusTone = detail.online ? "ready" : "offline";
     const controlMarkup = detail.control_type === "thermostat"
@@ -675,6 +679,12 @@
   const pendingUserDelete = new Set();
   let openFingerprintMenu = "";
   const lockDetailCache = new Map();
+
+  function batteryPercent(value) {
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+    if (typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value))) return Number(value);
+    return null;
+  }
 
   function batteryIcon(level) {
     const known = Number.isFinite(Number(level));
@@ -792,7 +802,7 @@
     modal.dataset.lockDevice = detail.id;
     modal.dataset.lockNode = String(detail.node_id);
     modal.dataset.lockSignature = lockViewSignature(detail);
-    const battery = Number.isFinite(Number(detail.battery)) ? `Battery ${detail.battery}%` : "Battery unavailable";
+    const percent = batteryPercent(detail.battery);
     const title = document.getElementById("controlDeviceTitle");
     const subtitle = document.getElementById("controlDeviceSubtitle");
     const status = document.getElementById("controlStatusBar");
@@ -802,7 +812,8 @@
       subtitle.hidden = true;
     }
     if (status) {
-      status.innerHTML = `<span class="${controlLinkClass(detail)}"><i></i>${escapeHtml(controlLinkLabel(detail))}</span><span class="control-battery">${batteryIcon(detail.battery)}${escapeHtml(battery)}</span><small>${escapeHtml(detail.area || "Unassigned")}</small>`;
+      const batteryMarkup = percent === null ? "" : `<span class="control-battery">${batteryIcon(percent)}${escapeHtml(`Battery ${percent}%`)}</span>`;
+      status.innerHTML = `<span class="${controlLinkClass(detail)}"><i></i>${escapeHtml(controlLinkLabel(detail))}</span>${batteryMarkup}<small>${escapeHtml(detail.area || "Unassigned")}</small>`;
     }
     document.querySelectorAll("#deviceControlModal [data-control-tab]").forEach((button) => {
       button.hidden = button.dataset.controlTab === "user" && detail.control_type !== "lock";
@@ -848,6 +859,7 @@
 
   function paintLiveDeviceControl(detail) {
     if (detail.control_type === "sensor") paintLiveSensorControl(detail);
+    else if (detail.control_type === "switch") paintLiveSwitchControl(detail);
     else paintLiveLockControl(detail);
   }
 
@@ -862,6 +874,105 @@
     openControlForDevice(detail.id);
     ensureLockPolling();
     refreshLiveLockDetail(detail.id, detail.node_id).catch((error) => console.error(error));
+  }
+
+  let pendingSwitch = null;
+
+  function switchPhase(detail) {
+    const pending = pendingSwitch && pendingSwitch.id === detail.id && detail.switch_state !== pendingSwitch.state;
+    if (pending) return pendingSwitch.state === "on" ? "turning-on" : "turning-off";
+    if (detail.switch_state === "on") return "on";
+    if (detail.switch_state === "off") return "off";
+    return "unknown";
+  }
+
+  function switchPhaseLabel(phase) {
+    return { on: "On", off: "Off", "turning-on": "Turning on", "turning-off": "Turning off" }[phase] || "Unknown";
+  }
+
+  function switchPhaseHint(phase) {
+    if (phase === "on") return "Tap to turn off";
+    if (phase === "off") return "Tap to turn on";
+    if (phase === "turning-on" || phase === "turning-off") return "Waiting for the device";
+    return "Switch state unavailable";
+  }
+
+  function switchControlMarkup(detail) {
+    const phase = switchPhase(detail);
+    const events = (detail.log || []).filter((item) => ["notice", "alert"].includes(item.kind)).slice().reverse();
+    const activity = events.length
+      ? events.map((item) => `<div class="control-activity-row"><span class="activity-marker ${/off/i.test(item.message || "") ? "blue" : "green"}"></span><div><strong>${escapeHtml(item.message || item.kind)}</strong><small>Switch</small></div><time>${escapeHtml(lockEventTime(item.time))}</time></div>`).join("")
+      : `<p class="control-note">No activity yet</p>`;
+    const command = phase === "on" || phase === "turning-off" ? "off" : "on";
+    const disabled = detail.control_available && phase !== "turning-on" && phase !== "turning-off" ? "" : "disabled";
+    return `<div class="control-capability-grid sensor-control-grid"><section class="control-card primary-control lock-panel switch-panel"><button class="switch-orb is-${phase}" type="button" data-switch-command="${command}" ${disabled}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v10"></path><path d="M18.4 6.6a9 9 0 1 1-12.8 0"></path></svg><strong>${escapeHtml(switchPhaseLabel(phase))}</strong><small>${escapeHtml(switchPhaseHint(phase))}</small></button></section><section class="control-card"><div class="control-card-heading"><div><h3>Recent activity</h3></div><button class="text-button" data-view-target="activity" type="button">View all</button></div><div class="control-event-scroll">${activity}</div></section></div>`;
+  }
+
+  function paintLiveSwitchControl(detail) {
+    const content = document.getElementById("controlPanelContent");
+    if (!content) return;
+    detail = retainDeviceDetail(detail);
+    if (lockPanelView === "user") lockPanelView = "control";
+    paintDeviceChrome(detail);
+    if (lockPanelView === "activity") {
+      content.innerHTML = lockActivityMarkup(detail);
+      return;
+    }
+    if (lockPanelView === "info") {
+      content.innerHTML = lockInfoMarkup(detail);
+      bindLockInfo(detail);
+      return;
+    }
+    if (lockPanelView === "settings") {
+      content.innerHTML = lockSettingsMarkup(detail);
+      bindLockSettings(detail);
+      return;
+    }
+    content.innerHTML = switchControlMarkup(detail);
+    content.querySelector("[data-view-target]")?.addEventListener("click", () => {
+      lockPanelView = "activity";
+      paintLiveSwitchControl(detail);
+    });
+    content.querySelectorAll("[data-switch-command]").forEach((button) => {
+      button.addEventListener("click", () => sendLiveSwitchCommand(detail, button.dataset.switchCommand));
+    });
+  }
+
+  function openLiveSwitchControl(detail) {
+    if (typeof openControlForDevice !== "function") {
+      showPocNotice("The switch page is not available");
+      return;
+    }
+    if (pendingSwitch && pendingSwitch.id !== detail.id) pendingSwitch = null;
+    allowOpenLockMemory();
+    lockPanelView = "control";
+    ensureLockTabs();
+    openControlForDevice(detail.id);
+    ensureLockPolling();
+    refreshLiveLockDetail(detail.id, detail.node_id).catch((error) => console.error(error));
+  }
+
+  async function sendLiveSwitchCommand(detail, action) {
+    document.querySelectorAll("#controlPanelContent [data-switch-command]").forEach((button) => { button.disabled = true; });
+    const previous = detail.switch_state;
+    pendingSwitch = { id: detail.id, state: action };
+    paintLiveSwitchControl(detail);
+    try {
+      const response = await fetch(`/api/station/zwave/node/${detail.node_id}/switch`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        cache: "no-store",
+        body: JSON.stringify({ action }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || payload.accepted === false) throw new Error(payload.error || payload.message || "The switch did not accept the command");
+      ensureLockPolling();
+      showPocNotice(action === "on" ? "Turn on command sent" : "Turn off command sent");
+    } catch (error) {
+      if (pendingSwitch && pendingSwitch.id === detail.id && pendingSwitch.state === action) pendingSwitch = null;
+      paintLiveSwitchControl({ ...detail, switch_state: previous });
+      showPocNotice(error.message || "Switch command failed");
+    }
   }
 
   function paintLiveLockControl(detail) {
@@ -881,7 +992,8 @@
     const locked = detail.lock_state === "locked";
     const unlocked = detail.lock_state === "unlocked";
     const phase = lockPhase(detail);
-    const battery = Number.isFinite(Number(detail.battery)) ? `Battery ${detail.battery}%` : "Battery unavailable";
+    const batteryPercentValue = batteryPercent(detail.battery);
+    const battery = batteryPercentValue === null ? "" : `Battery ${batteryPercentValue}%`;
     const title = document.getElementById("controlDeviceTitle");
     const subtitle = document.getElementById("controlDeviceSubtitle");
     const status = document.getElementById("controlStatusBar");
@@ -891,7 +1003,8 @@
       subtitle.hidden = true;
     }
     if (status) {
-      status.innerHTML = `<span class="${controlLinkClass(detail)}"><i></i>${escapeHtml(controlLinkLabel(detail))}</span><span class="control-battery">${batteryIcon(detail.battery)}${escapeHtml(battery)}</span><small>${escapeHtml(detail.area || "Unassigned")}</small>`;
+      const batteryMarkup = battery ? `<span class="control-battery">${batteryIcon(batteryPercentValue)}${escapeHtml(battery)}</span>` : "";
+      status.innerHTML = `<span class="${controlLinkClass(detail)}"><i></i>${escapeHtml(controlLinkLabel(detail))}</span>${batteryMarkup}<small>${escapeHtml(detail.area || "Unassigned")}</small>`;
     }
     document.querySelectorAll("#deviceControlModal [data-control-tab]").forEach((button) => {
       button.hidden = false;
@@ -978,7 +1091,7 @@
           const marker = item.kind === "alert" || item.kind === "fingerprint_delete" || (item.kind === "notice" && /tamper/i.test(item.message || "")) ? "orange" : item.kind === "unlock" || item.kind === "fingerprint_add" || item.kind === "notice" ? "blue" : "green";
           return `<div class="lock-activity-row"><span class="activity-marker ${marker}"></span><strong>${escapeHtml(lockEventTitle(item))}</strong><span>${escapeHtml(name || "-")}</span><span>${escapeHtml(method || "-")}</span><time>${escapeHtml(lockEventTime(item.time))}</time></div>`;
         }).join("")}`
-      : `<div class="lock-user-empty">${detail.control_type === "sensor" ? "No activity yet" : "No lock activity yet"}</div>`;
+      : `<div class="lock-user-empty">${detail.control_type === "sensor" || detail.control_type === "switch" ? "No activity yet" : "No lock activity yet"}</div>`;
     return `<section class="control-card lock-user-card"><div class="control-card-heading"><div><h3>Activity</h3></div></div><div class="lock-activity-list">${rows}</div></section>`;
   }
 
@@ -1562,7 +1675,7 @@
       restoreOpenLock.done = true;
       return;
     }
-    const device = state.summary?.devices.find((item) => item.id === saved.id && (item.control_type === "lock" || item.control_type === "sensor"));
+    const device = state.summary?.devices.find((item) => item.id === saved.id && (item.control_type === "lock" || item.control_type === "sensor" || item.control_type === "switch"));
     if (!device) {
       try { sessionStorage.removeItem("station-open-lock"); } catch { /* ignore */ }
       restoreOpenLock.done = true;
@@ -1597,7 +1710,10 @@
 
   function lockDeviceType(value) {
     const parts = String(value || "").split("/").map((part) => part.trim()).filter(Boolean);
-    return parts.length > 1 ? parts[parts.length - 1] : parts[0] || "";
+    const generic = parts[0] || "";
+    const specific = parts.length > 1 ? parts[parts.length - 1] : "";
+    if (!specific || /^(unused|unknown|not used|n\/a)$/i.test(specific)) return generic;
+    return specific;
   }
 
   function lockInfoMarkup(detail) {
@@ -1618,7 +1734,7 @@
       ["Z-Wave Protocol", lockReadingText(version, "Z-Wave protocol version")],
     ].filter(([, value]) => value !== null && value !== undefined && String(value).trim());
     const rows = facts.map(([label, value]) => `<div class="control-fact-row"><span>${escapeHtml(label)}</span><b>${escapeHtml(String(value))}</b></div>`).join("");
-    return `<section class="control-card lock-user-card"><div class="control-card-heading"><div><h3>Device info</h3></div></div><div class="lock-detail-scroll">${editable}${rows}</div><div class="lock-delete-device"><button type="button" data-delete-device>Delete device</button></div></section>`;
+    return `<section class="control-card lock-user-card"><div class="lock-detail-scroll">${editable}${rows}</div><div class="lock-delete-device"><button type="button" data-delete-device>Delete device</button></div></section>`;
   }
 
   function stationAreaNames() {
@@ -1894,7 +2010,7 @@
     const learning = detail.fingerprint_learning || {};
     const settings = lockFeatureReadings(detail, "Configuration").map((item) => `${item.parameter}:${item.value}`).join(",");
     const readings = (detail.features || []).flatMap((feature) => (feature.readings || []).map((item) => `${feature.title}:${item.label}:${item.value}:${item.state}:${item.unit}`)).join(",");
-    return `${detail.id}|${detail.name || ""}|${detail.area || ""}|${detail.sensor_page || ""}|${lockPanelView}|${state}|${detail.online}|${detail.status_label || ""}|${detail.battery}|${users}|${prints}|${learning.status || ""}|${learning.user_id ?? ""}|${learning.steps_remaining ?? ""}|${settings}|${readings}|${events}|${recentSensorNotice(detail)}`;
+    return `${detail.id}|${detail.name || ""}|${detail.area || ""}|${detail.sensor_page || ""}|${lockPanelView}|${state}|${detail.switch_state || ""}|${detail.online}|${detail.status_label || ""}|${detail.battery}|${users}|${prints}|${learning.status || ""}|${learning.user_id ?? ""}|${learning.steps_remaining ?? ""}|${settings}|${readings}|${events}|${recentSensorNotice(detail)}`;
   }
 
   async function refreshLiveLockDetail(deviceId, nodeId) {
@@ -1902,6 +2018,7 @@
     const modal = document.getElementById("deviceControlModal");
     if (!modal || modal.hidden || modal.dataset.lockDevice !== deviceId) return null;
     if (pendingLock && pendingLock.id === detail.id && detail.lock_state === pendingLock.state) pendingLock = null;
+    if (pendingSwitch && pendingSwitch.id === detail.id && detail.switch_state === pendingSwitch.state) pendingSwitch = null;
     if (modal.dataset.lockSignature === lockViewSignature(detail)) return detail;
     paintLiveDeviceControl(detail);
     return detail;
@@ -1970,7 +2087,7 @@
   }
 
   window.renderStationDeviceControl = (deviceId) => {
-    const detail = state.summary?.devices.find((item) => item.id === deviceId && item.kind === "zwave" && (item.control_type === "lock" || item.control_type === "sensor"));
+    const detail = state.summary?.devices.find((item) => item.id === deviceId && item.kind === "zwave" && (item.control_type === "lock" || item.control_type === "sensor" || item.control_type === "switch"));
     if (!detail) {
       const modal = document.getElementById("deviceControlModal");
       if (modal) delete modal.dataset.lockDevice;
@@ -2027,7 +2144,7 @@
       restoreOpenLock();
       const modal = document.getElementById("deviceControlModal");
       const lockId = modal && !modal.hidden ? modal.dataset.lockDevice : "";
-      const openLock = lockId && state.summary.devices.find((item) => item.id === lockId && (item.control_type === "lock" || item.control_type === "sensor"));
+      const openLock = lockId && state.summary.devices.find((item) => item.id === lockId && (item.control_type === "lock" || item.control_type === "sensor" || item.control_type === "switch"));
       if (openLock) refreshLiveLockDetail(openLock.id, openLock.node_id).catch((error) => console.error(error));
     } catch (error) {
       document.body.dataset.stationApi = "offline";
