@@ -286,6 +286,259 @@
     });
   }
 
+
+  const UNLOCKED_NOTICE_MS = 5 * 60 * 1000;
+  const notificationSeenOpen = new Map();
+  let notificationSignature = "";
+
+  function readDismissedNotifications() {
+    try {
+      const value = JSON.parse(localStorage.getItem("station-notification-dismissed") || "[]");
+      return new Set(Array.isArray(value) ? value.filter((item) => typeof item === "string") : []);
+    } catch {
+      return new Set();
+    }
+  }
+
+  function writeDismissedNotifications(keys) {
+    localStorage.setItem("station-notification-dismissed", JSON.stringify([...keys]));
+  }
+
+  function notificationRows(device, summary) {
+    const rows = [...(device.log || [])];
+    (summary.activity_events || []).forEach((item) => {
+      if (item.device_id === device.id || item.node_id === device.node_id) rows.push(item);
+    });
+    return rows.sort((a, b) => String(b.time || "").localeCompare(String(a.time || "")));
+  }
+
+  function durationLabel(ms) {
+    const minutes = Math.max(1, Math.round(ms / 60000));
+    if (minutes < 60) return `${minutes} min`;
+    const hours = Math.max(1, Math.round(minutes / 60));
+    return hours === 1 ? "1 hour" : `${hours} hours`;
+  }
+
+  function lockOpenSince(device, summary) {
+    if (device.control_type !== "lock" || device.lock_state !== "unlocked") {
+      notificationSeenOpen.delete(device.id);
+      return null;
+    }
+    for (const row of notificationRows(device, summary)) {
+      if (row.kind === "lock") break;
+      if (row.kind === "unlock") {
+        const opened = eventTime(row.time);
+        return opened || null;
+      }
+    }
+    if (!notificationSeenOpen.has(device.id)) notificationSeenOpen.set(device.id, Date.now());
+    return notificationSeenOpen.get(device.id);
+  }
+
+  function activeLeakSince(device, summary) {
+    if (device.sensor_page !== "water") return null;
+    for (const row of notificationRows(device, summary)) {
+      const message = String(row.message || "");
+      if (/water leak cleared/i.test(message)) return null;
+      if (/water leak detected/i.test(message)) {
+        const detected = eventTime(row.time);
+        return detected || Date.now();
+      }
+    }
+    return null;
+  }
+
+  function notificationConditions(summary) {
+    const items = [];
+    (summary.devices || []).forEach((device) => {
+      if (device.kind !== "zwave") return;
+      if (device.state === "no_response" || device.status_label === "No response") {
+        items.push({
+          key: `offline:${device.id}`,
+          tone: "critical",
+          title: `${device.name || "Device"} is not responding`,
+          detail: device.area || "Unassigned",
+          age: "Now",
+          deviceId: device.id,
+          reviewId: null,
+        });
+      }
+      const opened = lockOpenSince(device, summary);
+      if (opened && Date.now() - opened >= UNLOCKED_NOTICE_MS) {
+        items.push({
+          key: `unlocked:${device.id}:${opened}`,
+          tone: "warning",
+          title: `${device.name || "Lock"} is still unlocked`,
+          detail: device.area || "Unassigned",
+          age: durationLabel(Date.now() - opened),
+          deviceId: device.id,
+          reviewId: null,
+        });
+      }
+      const leak = activeLeakSince(device, summary);
+      if (leak) {
+        items.push({
+          key: `leak:${device.id}:${leak}`,
+          tone: "critical",
+          title: `${device.name || "Leak sensor"} detected water`,
+          detail: device.area || "Unassigned",
+          age: durationLabel(Date.now() - leak),
+          deviceId: device.id,
+          reviewId: null,
+        });
+      }
+    });
+    (summary.activity_events || []).forEach((event) => {
+      if (event.reviewed || event.kind !== "alert") return;
+      const created = eventTime(event.time);
+      items.push({
+        key: `alert:${event.id}`,
+        tone: "critical",
+        title: activityPresentation(event).title,
+        detail: [event.device_name, event.area].filter(Boolean).join(" · "),
+        age: activityAgeLabel(new Date(created)) || "",
+        deviceId: event.device_id,
+        reviewId: Number.isInteger(event.id) ? event.id : null,
+      });
+    });
+    return items;
+  }
+
+  function visibleNotifications(summary) {
+    const items = notificationConditions(summary);
+    const active = new Set(items.map((item) => item.key));
+    const dismissed = readDismissedNotifications();
+    let changed = false;
+    [...dismissed].forEach((key) => {
+      if (!active.has(key)) {
+        dismissed.delete(key);
+        changed = true;
+      }
+    });
+    if (changed) writeDismissedNotifications(dismissed);
+    return items.filter((item) => !dismissed.has(item.key));
+  }
+
+  function notificationRow(item) {
+    return `<button class="notification-item" type="button" data-notification-key="${escapeHtml(item.key)}" data-device-id="${escapeHtml(item.deviceId || "")}">
+      <i class="notification-dot ${escapeHtml(item.tone)}"></i>
+      <span><strong>${escapeHtml(item.title)}</strong><small>${escapeHtml(item.detail || "Station")}</small></span>
+      <time>${escapeHtml(item.age || "")}</time>
+    </button>`;
+  }
+
+  function renderNotifications() {
+    const summary = state.summary || {};
+    const items = visibleNotifications(summary);
+    const badge = document.querySelector("#notificationButton b");
+    if (badge) {
+      badge.textContent = items.length > 9 ? "9+" : String(items.length);
+      badge.hidden = items.length === 0;
+    }
+    const panel = document.getElementById("notificationPanel");
+    if (!panel) return;
+    const signature = items.map((item) => `${item.key}|${item.age}|${item.title}`).join("\n");
+    if (panel.dataset.signature === signature && panel.childElementCount) {
+      notificationSignature = signature;
+      return;
+    }
+    notificationSignature = signature;
+    panel.dataset.signature = signature;
+    const list = items.length
+      ? items.map(notificationRow).join("")
+      : `<p class="notification-empty">No alerts</p>`;
+    panel.innerHTML = `<div class="notification-head"><strong>Notifications</strong><button type="button" data-notification-clear ${items.length ? "" : "disabled"}>Clear</button></div><div class="notification-list">${list}</div><button class="notification-footer" type="button" data-notification-activity>View activity</button>`;
+  }
+
+  function clearNotifications() {
+    const items = notificationConditions(state.summary || {});
+    const dismissed = readDismissedNotifications();
+    items.forEach((item) => dismissed.add(item.key));
+    writeDismissedNotifications(dismissed);
+    const ids = items.map((item) => item.reviewId);
+    reviewNotificationIds(ids).catch((error) => console.error(error));
+    const panel = document.getElementById("notificationPanel");
+    if (panel) delete panel.dataset.signature;
+    renderNotifications();
+  }
+
+  async function reviewNotificationIds(ids) {
+    const clean = [...new Set(ids.filter((id) => Number.isInteger(id) && id > 0))];
+    if (!clean.length) return;
+    const response = await fetch("/api/station/activity/review", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      cache: "no-store",
+      body: JSON.stringify({ ids: clean }),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload.error || "Could not update notifications");
+    const reviewed = new Set(clean);
+    (state.summary?.activity_events || []).forEach((event) => {
+      if (reviewed.has(event.id)) event.reviewed = true;
+    });
+  }
+
+  async function ensureNotificationActivity() {
+    if (Array.isArray(state.summary?.activity_events)) return;
+    try {
+      const payload = await api("/api/station/activity");
+      if (!state.summary || Array.isArray(state.summary.activity_events)) return;
+      state.summary.activity_events = payload.activity_events || [];
+      renderNotifications();
+    } catch (error) {
+      console.error(error);
+    }
+  }
+
+  function closeNotificationPanel() {
+    const panel = document.getElementById("notificationPanel");
+    const button = document.getElementById("notificationButton");
+    if (panel) panel.hidden = true;
+    if (button) button.setAttribute("aria-expanded", "false");
+  }
+
+  function bindNotifications() {
+    const root = document.querySelector(".notification-menu");
+    const button = document.getElementById("notificationButton");
+    const panel = document.getElementById("notificationPanel");
+    if (!root || !button || !panel || root.dataset.bound === "true") return;
+    root.dataset.bound = "true";
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const willOpen = panel.hidden;
+      panel.hidden = !willOpen;
+      button.setAttribute("aria-expanded", String(willOpen));
+      if (willOpen) ensureNotificationActivity().finally(renderNotifications);
+    });
+    panel.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (event.target.closest("[data-notification-activity]")) {
+        closeNotificationPanel();
+        if (typeof showView === "function") showView("activity");
+        return;
+      }
+      if (event.target.closest("[data-notification-clear]")) {
+        clearNotifications();
+        return;
+      }
+      const item = event.target.closest("[data-notification-key]");
+      if (!item) return;
+      const deviceId = item.dataset.deviceId;
+      closeNotificationPanel();
+      if (deviceId) openZwaveControl(deviceId);
+    });
+    document.addEventListener("click", closeNotificationPanel);
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") closeNotificationPanel();
+    });
+    window.setInterval(() => {
+      const summary = state.summary || {};
+      const signature = visibleNotifications(summary).map((item) => `${item.key}|${item.age}`).join("\n");
+      if (signature !== notificationSignature) renderNotifications();
+    }, 15000);
+  }
+
   function renderStatus(summary) {
     const connectors = summary.connectors || {};
     document.querySelectorAll(".poc-status-strip").forEach((strip) => strip.remove());
@@ -295,9 +548,7 @@
     document.querySelectorAll(".nav-item[data-view='automations'] b").forEach((badge) => {
       badge.textContent = "0";
     });
-    document.querySelectorAll("#notificationButton b").forEach((badge) => {
-      badge.textContent = String(attentionItems(summary).length);
-    });
+    renderNotifications();
     const userIdentity = document.querySelector("#userMenu > span:nth-child(2)");
     if (userIdentity) {
       userIdentity.querySelector("strong").textContent = "POC Owner";
@@ -2665,6 +2916,7 @@
     if (view === "settings" && summary.connectors?.zwave_js) renderSettings(summary);
     if (view === "activity" || view === "automations" || view === "playback" || view === "account") renderPocOnlyPages(summary);
     if (summary.counts || summary.connectors) renderStatus(summary);
+    renderNotifications();
   }
 
   let pageLoad = 0;
@@ -2698,6 +2950,7 @@
         if (openLock) refreshLiveLockDetail(openLock.id, openLock.node_id).catch((error) => console.error(error));
       }
       document.body.dataset.stationApi = "online";
+      if (!Array.isArray(state.summary?.activity_events)) ensureNotificationActivity();
     } catch (error) {
       if (token !== pageLoad) return;
       document.body.dataset.stationApi = "offline";
@@ -2750,6 +3003,7 @@
   }
 
   window.addEventListener("DOMContentLoaded", () => {
+    bindNotifications();
     tickClock();
     loadPage(activeView());
     connectLive();

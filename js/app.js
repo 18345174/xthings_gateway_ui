@@ -462,7 +462,8 @@ function updateThemeUi(themeId, theme) {
   const currentTheme = theme || customTheme();
   const resolvedId = themeId === "custom" && !currentTheme ? "living" : themeId;
   const name = resolvedId === "custom" ? currentTheme?.name || "Custom" : themePresets[resolvedId]?.name || "Living";
-  $("#activeThemeName").textContent = name;
+  const themeLabel = $("#activeThemeName");
+  if (themeLabel) themeLabel.textContent = name;
   $$("[data-theme-choice]").forEach((button) => {
     const selected = button.dataset.themeChoice === resolvedId;
     button.classList.toggle("selected", selected);
@@ -532,7 +533,7 @@ function bindThemeSystem() {
   $("#themeButton")?.addEventListener("click", () => openModal("#themeModal"));
   $$("[data-theme-choice]").forEach((button) => button.addEventListener("click", () => {
     applyTheme(button.dataset.themeChoice);
-    showToast(`${$("#activeThemeName").textContent} theme applied`);
+    showToast(`${$("#activeThemeName")?.textContent || "Theme"} theme applied`);
   }));
   $("#themeUpload")?.addEventListener("change", (event) => {
     const file = event.target.files?.[0];
@@ -1719,7 +1720,6 @@ function bindSync() {
     }, 900);
   });
   $("#refreshOverview").addEventListener("click", () => showToast("Overview refreshed · Station heartbeat received"));
-  $("#notificationButton").addEventListener("click", () => showToast("3 notifications · all non-critical"));
 }
 
 function init() {

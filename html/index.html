@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Xthings Station · Cloud control center</title>
     <link rel="stylesheet" href="/css/styles.css?v=20261216-nav-icons" />
-    <link rel="stylesheet" href="/css/station-live.css?v=20261217-review-filter-fix" />
+    <link rel="stylesheet" href="/css/station-live.css?v=20261217-notification-rules" />
     <link rel="stylesheet" href="/css/dashboard.css?v=20261214-weather-fx" />
   </head>
   <body>
@@ -53,6 +53,10 @@
           <circle cx="5" cy="12" r="1.35" fill="currentColor"/>
           <circle cx="12" cy="12" r="1.35" fill="currentColor"/>
           <circle cx="19" cy="12" r="1.35" fill="currentColor"/>
+        </symbol>
+        <symbol id="nav-bell" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/>
+          <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>
         </symbol>
       </defs>
     </svg>
@@ -117,11 +121,13 @@
             <button class="nav-item" data-view="live"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-cameras"/></svg></span><span>Cameras</span></button>
           </nav>
           <div class="topbar-actions">
-            <button class="theme-trigger" id="themeButton" type="button" aria-haspopup="dialog">
-              <span class="theme-orb" aria-hidden="true"><i></i></span>
-              <span class="theme-trigger-copy"><small>Theme</small><strong id="activeThemeName">Living</strong></span>
-            </button>
-            <button class="topbar-icon" aria-label="Notifications" id="notificationButton">♢<b>3</b></button>
+            <div class="notification-menu">
+              <button class="topbar-icon" id="notificationButton" type="button" aria-label="Notifications" aria-haspopup="dialog" aria-expanded="false" aria-controls="notificationPanel">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-bell"/></svg>
+                <b hidden>0</b>
+              </button>
+              <div class="notification-panel" id="notificationPanel" hidden role="dialog" aria-label="Notifications"></div>
+            </div>
             <button class="user-menu" id="userMenu" type="button" aria-label="Account"><span class="user-avatar">PW</span></button>
           </div>
         </header>
@@ -412,8 +418,8 @@
     <script src="/vendor/hls.min.js"></script>
     <script src="/vendor/lucide.min.js?v=20261216-plain-cards"></script>
     <script src="/js/device-catalog.js?v=20261216-no-demo"></script>
-    <script src="/js/app.js?v=20261217-review-filter-fix"></script>
-    <script src="/js/station-live.js?v=20261217-thermostat-controls"></script>
+    <script src="/js/app.js?v=20261217-notification-rules"></script>
+    <script src="/js/station-live.js?v=20261217-notification-rules"></script>
     <script src="/js/dashboard.js?v=20261214-weather-fx2"></script>
   </body>
 </html>
