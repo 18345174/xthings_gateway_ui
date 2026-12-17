@@ -2536,11 +2536,40 @@
     });
   }
 
+  function mergeThermostatState(current, patch) {
+    // Live summaries only carry the current reading. Keep the control model
+    // loaded with the device detail, otherwise mode, setpoint, and fan buttons disappear.
+    if (!patch || typeof patch !== "object") return current;
+    if (!current || typeof current !== "object") return patch;
+    const next = { ...current };
+    ["temperature", "humidity", "temperature_unit"].forEach((key) => {
+      if (patch[key] !== undefined) next[key] = patch[key];
+    });
+    ["mode", "operating_state", "fan_mode", "fan_state"].forEach((key) => {
+      const incoming = patch[key];
+      if (!incoming || typeof incoming !== "object") return;
+      const previous = current[key] && typeof current[key] === "object" ? current[key] : {};
+      const merged = { ...previous, ...incoming };
+      if (!incoming.options && Array.isArray(previous.options)) merged.options = previous.options;
+      next[key] = merged;
+    });
+    if (Array.isArray(patch.setpoints)) {
+      const previous = Array.isArray(current.setpoints) ? current.setpoints : [];
+      next.setpoints = patch.setpoints.map((item) => {
+        const match = previous.find((point) => point.key === item.key);
+        return match ? { ...match, ...item } : item;
+      });
+    }
+    return next;
+  }
+
   function mergeLiveDevice(device, patch) {
     const readings = patch.readings;
+    const previousThermostat = device.thermostat;
     Object.keys(patch).forEach((key) => {
-      if (key !== "readings") device[key] = patch[key];
+      if (key !== "readings" && key !== "thermostat") device[key] = patch[key];
     });
+    if ("thermostat" in patch) device.thermostat = mergeThermostatState(previousThermostat, patch.thermostat);
     if (Array.isArray(readings)) device.readings = readings;
     mergeLiveReadings(device, readings);
   }
