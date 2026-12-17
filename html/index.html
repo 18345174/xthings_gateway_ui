@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Xthings Station · Cloud control center</title>
     <link rel="stylesheet" href="/css/styles.css?v=20261216-nav-icons" />
-    <link rel="stylesheet" href="/css/station-live.css?v=20261216-activity-scroll" />
+    <link rel="stylesheet" href="/css/station-live.css?v=20261217-add-device-fab" />
     <link rel="stylesheet" href="/css/dashboard.css?v=20261214-weather-fx" />
   </head>
   <body>
@@ -256,8 +256,9 @@
           </section>
 
           <section class="view" id="view-devices">
-            <div class="device-page-head"><div class="area-filter-row"><button class="area-pill active" data-area-filter="all">All rooms <b>0</b></button><button class="button button-secondary area-manage-button" id="manageAreas">Manage Rooms</button></div><div class="device-page-tools"><div class="filter-row device-view-row"><div class="search-field search-field-collapsed" id="deviceSearchWrap"><button class="search-toggle" id="deviceSearchToggle" type="button" aria-label="Search devices">⌕</button><input id="deviceSearch" aria-label="Search devices" placeholder="Search devices, rooms, or protocols" /></div><button class="view-toggle active" type="button" data-device-layout="cards">▦ Cards</button><button class="view-toggle" type="button" data-device-layout="list">☷ List</button></div><div class="heading-actions"><button class="button button-secondary add-device-button" data-action="Add device">＋ Add device</button></div></div></div>
+            <div class="device-page-head"><div class="area-filter-row"><button class="area-pill active" data-area-filter="all">All rooms <b>0</b></button><button class="button button-secondary area-manage-button" id="manageAreas">Manage Rooms</button></div><div class="device-page-tools"><div class="filter-row device-view-row"><div class="search-field search-field-collapsed" id="deviceSearchWrap"><button class="search-toggle" id="deviceSearchToggle" type="button" aria-label="Search devices">⌕</button><input id="deviceSearch" aria-label="Search devices" placeholder="Search devices, rooms, or protocols" /></div><button class="view-toggle active" type="button" data-device-layout="cards">▦ Cards</button><button class="view-toggle" type="button" data-device-layout="list">☷ List</button></div></div></div>
             <div class="device-grid" id="deviceGrid"></div>
+            <button class="button button-secondary add-device-button" type="button" data-action="Add device">＋ Add device</button>
           </section>
 
           <section class="view" id="view-automations">

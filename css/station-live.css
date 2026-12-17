@@ -5489,3 +5489,20 @@ body:has(#view-activity.active) .content {
     max-height: none;
   }
 }
+
+#view-devices .add-device-button {
+  position: fixed;
+  right: 28px;
+  bottom: 28px;
+  z-index: 46;
+  box-shadow: 0 10px 24px rgba(15, 23, 42, .16);
+}
+#view-devices {
+  padding-bottom: 84px;
+}
+@media (max-width: 1080px) {
+  #view-devices .add-device-button {
+    right: 18px;
+    bottom: 96px;
+  }
+}
