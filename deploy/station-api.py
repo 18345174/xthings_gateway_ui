@@ -1986,6 +1986,8 @@ def activity_events(devices: list[dict], limit: int = 100) -> list[dict]:
                 "message": entry["message"],
                 "operation_method": entry["operation_method"],
                 "user_name": entry["user_name"],
+                "id": entry.get("id"),
+                "reviewed": bool(entry.get("reviewed")),
             }
         )
     merged.sort(key=lambda entry: entry.get("time") or "", reverse=True)
@@ -3387,6 +3389,8 @@ def _present_activity(entry: dict, devices: list[dict]) -> dict:
         "message": entry.get("message"),
         "operation_method": entry.get("operation_method") or "",
         "user_name": entry.get("user_name") or "",
+        "id": entry.get("id"),
+        "reviewed": bool(entry.get("reviewed")),
     }
 
 
@@ -3736,6 +3740,19 @@ class Handler(SimpleHTTPRequestHandler):
             payload = self.read_json_body()
         except (ValueError, json.JSONDecodeError) as error:
             self.send_error_json(HTTPStatus.BAD_REQUEST, str(error))
+            return
+        if path == "/api/station/activity/review":
+            ids = payload.get("ids")
+            if not isinstance(ids, list) or len(ids) > 200:
+                self.send_error_json(HTTPStatus.BAD_REQUEST, "ids must be a list of at most 200 event ids")
+                return
+            try:
+                updated = station_store.review_activity(ids)
+            except OSError as error:
+                self.send_error_json(HTTPStatus.BAD_GATEWAY, "Activity could not be updated")
+                self.log_error("activity review failed: %s", error)
+                return
+            self.send_json({"reviewed": updated})
             return
         if path == "/api/station/areas":
             try:

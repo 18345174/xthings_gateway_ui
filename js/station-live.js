@@ -554,6 +554,22 @@
   }
 
 
+
+  function alignActivitySidebar() {
+    const sidebar = document.querySelector("#view-activity .activity-sidebar");
+    const day = document.querySelector("#activityStream .stream-day");
+    if (!sidebar) return;
+    const stacked = window.matchMedia("(max-width: 1100px)").matches;
+    if (!day || stacked) {
+      sidebar.style.marginTop = "";
+      return;
+    }
+    const gap = parseFloat(getComputedStyle(day).marginBottom) || 0;
+    sidebar.style.marginTop = `${day.offsetHeight + gap}px`;
+  }
+
+
+
   function activityAgeLabel(created) {
     if (Number.isNaN(created.getTime())) return "";
     const minutes = Math.max(0, Math.round((Date.now() - created.getTime()) / 60000));
@@ -632,11 +648,11 @@
         const day = Number.isNaN(created.getTime()) ? "" : created.toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" });
         const level = event.severity || "none";
         const heading = day && day !== lastDay
-          ? `<div class="stream-day"><span>${day === today ? "Today" : day}</span><b>${escapeHtml(day)}</b></div>`
+          ? `<div class="stream-day"><span>${day === today ? "Today" : escapeHtml(day)}</span>${day === today ? `<b>${escapeHtml(day)}</b>` : ""}</div>`
           : "";
         lastDay = day || lastDay;
         return `${heading}
-          <article class="stream-event ${event.risk ? "risk-event" : ""}" data-event-type="${escapeHtml(event.type)}" data-event-risk="${event.risk ? "true" : "false"}" data-event-search="${escapeHtml(event.search)}">
+          <article class="stream-event ${event.risk ? "risk-event" : ""}" data-event-id="${event.id ?? ""}" data-event-type="${escapeHtml(event.type)}" data-event-severity="${escapeHtml(event.severity || "none")}" data-event-risk="${event.risk ? "true" : "false"}" data-event-search="${escapeHtml(event.search)}">
             <span class="stream-time">${Number.isNaN(created.getTime()) ? "--:--" : created.toLocaleTimeString("en-US", { hour12: false, hour: "2-digit", minute: "2-digit" })}<small>${activityAgeLabel(created)}</small></span>
             <span class="stream-line"><i class="stream-dot ${level === "high" ? "critical" : level === "low" ? "warning" : "success"}"></i></span>
             <div class="stream-event-body">
@@ -648,6 +664,7 @@
           </article>`;
       }).join("");
       activity.innerHTML = `${rows}<p class="activity-empty" ${events.length ? "hidden" : ""}>No device activity yet.</p>`;
+      alignActivitySidebar();
       const attentionCount = events.filter((event) => event.risk).length;
       document.querySelectorAll(".activity-filter").forEach((button) => {
         const count = button.querySelector("b");
@@ -2710,5 +2727,6 @@
     window.addEventListener("station:refresh", refresh);
     state.snapshotTimer = window.setInterval(refreshSnapshots, 6000);
     window.setInterval(tickClock, 1000);
+    window.addEventListener("resize", alignActivitySidebar);
   });
 })();

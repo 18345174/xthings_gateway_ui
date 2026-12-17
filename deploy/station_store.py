@@ -111,6 +111,9 @@ def _schema(connection: sqlite3.Connection) -> None:
     connection.execute(
         "CREATE INDEX IF NOT EXISTS activity_node_time ON activity_events(node_id, time DESC, id DESC)"
     )
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(activity_events)")}
+    if "reviewed" not in columns:
+        connection.execute("ALTER TABLE activity_events ADD COLUMN reviewed INTEGER NOT NULL DEFAULT 0")
     connection.execute(
         """
         CREATE TABLE IF NOT EXISTS device_cards (
@@ -163,6 +166,8 @@ def _activity_row(row: sqlite3.Row, include_node: bool) -> dict:
         "operation_method": _normalize_method(message, str(row["operation_method"] or "")),
         "user_id": user_id if isinstance(user_id, int) else None,
         "user_name": str(row["user_name"] or ""),
+        "id": row["id"],
+        "reviewed": bool(row["reviewed"]),
     }
     if include_node:
         item["node_id"] = row["node_id"]
@@ -537,7 +542,7 @@ def append_activity(
     }
 
     def insert(connection: sqlite3.Connection) -> None:
-        connection.execute(
+        cursor = connection.execute(
             """
             INSERT INTO activity_events
                 (time, node_id, kind, message, operation_method, user_id, user_name)
@@ -553,6 +558,8 @@ def append_activity(
                 recorded["user_name"],
             ),
         )
+        recorded["id"] = cursor.lastrowid
+        recorded["reviewed"] = False
         _prune_activity(connection)
 
     try:
@@ -562,11 +569,34 @@ def append_activity(
     return recorded
 
 
+
+def review_activity(event_ids: list[int]) -> int:
+    clean = []
+    for event_id in event_ids:
+        if isinstance(event_id, int) and event_id > 0 and event_id not in clean:
+            clean.append(event_id)
+    if not clean:
+        return 0
+
+    def write(connection: sqlite3.Connection) -> int:
+        placeholders = ",".join("?" for _ in clean)
+        cursor = connection.execute(
+            f"UPDATE activity_events SET reviewed=1 WHERE reviewed=0 AND id IN ({placeholders})",
+            clean,
+        )
+        return cursor.rowcount
+
+    try:
+        return _run(write, write=True)
+    except sqlite3.Error as error:
+        raise OSError("station database could not be written") from error
+
+
 def activity_for_node(node_id: int, limit: int = 40) -> list[dict]:
     def read(connection: sqlite3.Connection) -> list[dict]:
         rows = connection.execute(
             """
-            SELECT time, node_id, kind, message, operation_method, user_id, user_name
+            SELECT id, time, node_id, kind, message, operation_method, user_id, user_name, reviewed
             FROM activity_events
             WHERE node_id=?
             ORDER BY time DESC, id DESC
@@ -591,7 +621,7 @@ def recent_activity(node_ids: list[int], limit: int = 100) -> list[dict]:
         placeholders = ",".join("?" for _ in clean)
         rows = connection.execute(
             f"""
-            SELECT time, node_id, kind, message, operation_method, user_id, user_name
+            SELECT id, time, node_id, kind, message, operation_method, user_id, user_name, reviewed
             FROM activity_events
             WHERE node_id IN ({placeholders})
             ORDER BY time DESC, id DESC
@@ -616,9 +646,9 @@ def activity_for_nodes(node_ids: list[int], limit: int = 40) -> list[dict]:
         placeholders = ",".join("?" for _ in clean)
         rows = connection.execute(
             f"""
-            SELECT time, node_id, kind, message, operation_method, user_id, user_name
+            SELECT id, time, node_id, kind, message, operation_method, user_id, user_name, reviewed
             FROM (
-                SELECT id, time, node_id, kind, message, operation_method, user_id, user_name,
+                SELECT id, time, node_id, kind, message, operation_method, user_id, user_name, reviewed,
                        ROW_NUMBER() OVER (
                            PARTITION BY node_id ORDER BY time DESC, id DESC
                        ) AS n

@@ -5406,7 +5406,7 @@ html[data-theme="living"] {
   height: 18px;
   flex-basis: 18px;
 }
-\n
+
 /* Keep the Activity page at viewport height; the event list scrolls internally. */
 body:has(#view-activity.active) {
   overflow: hidden;
@@ -5425,6 +5425,12 @@ body:has(#view-activity.active) .content {
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  padding-bottom: 24px;
+}
+@media (max-width: 1080px) {
+  body:has(#view-activity.active) .content {
+    padding-bottom: 96px;
+  }
 }
 
 #view-activity.active {
@@ -5438,6 +5444,9 @@ body:has(#view-activity.active) .content {
 #view-activity .page-heading,
 #view-activity .activity-toolbar {
   flex: none;
+}
+#view-activity .activity-toolbar {
+  box-shadow: none;
 }
 
 #view-activity .activity-layout {
@@ -5453,13 +5462,31 @@ body:has(#view-activity.active) .content {
   overscroll-behavior: contain;
   padding-bottom: 8px;
   scrollbar-width: thin;
+  background: var(--page);
 }
 
 #view-activity .activity-sidebar {
   min-height: 0;
   max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  overflow: hidden;
+}
+#view-activity .attention-summary {
+  flex: none;
+}
+#view-activity .event-sources {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+#view-activity .event-source-list {
+  min-height: 0;
   overflow: auto;
-  align-content: start;
+  overscroll-behavior: contain;
   scrollbar-width: thin;
 }
 
@@ -5470,10 +5497,15 @@ body:has(#view-activity.active) .content {
 #view-activity .stream-day {
   position: sticky;
   top: 0;
-  z-index: 1;
-  margin-top: 0;
-  padding: 6px 0 4px;
+  z-index: 2;
+  margin: 0 0 8px;
+  padding: 8px 0 8px 93px;
   background: var(--page);
+}
+@media (max-width: 760px) {
+  #view-activity .stream-day {
+    padding-left: 0;
+  }
 }
 
 @media (max-width: 1100px) {
@@ -5484,7 +5516,9 @@ body:has(#view-activity.active) .content {
   }
 
   #view-activity .activity-stream,
-  #view-activity .activity-sidebar {
+  #view-activity .activity-sidebar,
+  #view-activity .event-sources,
+  #view-activity .event-source-list {
     overflow: visible;
     max-height: none;
   }
@@ -5505,4 +5539,74 @@ body:has(#view-activity.active) .content {
     right: 18px;
     bottom: 96px;
   }
+}
+
+#view-activity .activity-toolbar,
+#view-activity .filter-label,
+#view-activity .activity-filter,
+#view-activity .activity-search,
+#view-activity .activity-search input {
+  font-size: 13px;
+}
+#view-activity .activity-filter {
+  padding: 8px 11px;
+}
+#view-activity .stream-time {
+  font-size: 13px;
+}
+#view-activity .stream-time small {
+  font-size: 11px;
+}
+
+#view-activity .activity-toolbar-right {
+  margin-left: auto;
+}
+#view-activity .activity-search {
+  width: min(280px, 42vw);
+  height: 36px;
+  gap: 8px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: var(--page);
+  color: var(--muted);
+}
+#view-activity .activity-search svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+#view-activity .activity-search input {
+  min-width: 0;
+  font-size: 13px;
+}
+#view-activity .activity-search input::placeholder {
+  color: var(--faint);
+}
+#view-activity .activity-search:focus-within {
+  border-color: var(--primary);
+  background: var(--surface);
+  box-shadow: 0 0 0 3px var(--primary-soft);
+}
+
+#view-activity .attention-bars > div:nth-child(1) > i > b {
+  background: var(--danger);
+}
+#view-activity .attention-bars > div:nth-child(2) > i > b {
+  background: var(--orange);
+}
+#view-activity .attention-bars > div:nth-child(3) > i > b {
+  background: var(--primary);
+}
+
+#view-activity .attention-bars > [data-severity] {
+  cursor: pointer;
+}
+
+#view-activity .stream-event[hidden],
+#view-activity .stream-day[hidden] {
+  display: none !important;
 }

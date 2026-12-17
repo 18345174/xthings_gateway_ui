@@ -3,6 +3,7 @@ const state = {
   filter: "all",
   search: "",
   activityFilter: "all",
+  activitySeverity: "",
   activitySearch: "",
   areaFilter: "all",
   selectedAreaDevice: null,
@@ -1624,9 +1625,12 @@ function applyActivityFilters() {
   $$(".stream-event").forEach((event) => {
     const type = event.dataset.eventType;
     const isRisk = event.dataset.eventRisk === "true";
-    const matchesFilter = filter === "all"
-      || (filter === "needs-attention" && isRisk)
-      || type === filter;
+    const severity = state.activitySeverity || "";
+    const matchesFilter = severity
+      ? event.dataset.eventSeverity === severity
+      : filter === "all"
+        || (filter === "needs-attention" && isRisk)
+        || type === filter;
     const matchesSearch = !search || (event.dataset.eventSearch || "").includes(search);
     const visible = matchesFilter && matchesSearch;
     event.hidden = !visible;
@@ -1643,26 +1647,40 @@ function applyActivityFilters() {
   });
   const empty = $(".activity-empty");
   if (empty) empty.hidden = visibleCount > 0;
-  $$(".activity-filter").forEach((button) => button.classList.toggle("active", button.dataset.activityFilter === filter));
+  $$(".activity-filter").forEach((button) => button.classList.toggle("active", !state.activitySeverity && button.dataset.activityFilter === filter));
+  $$("#view-activity .attention-bars > [data-severity]").forEach((row) => row.classList.toggle("active", row.dataset.severity === state.activitySeverity));
 }
 
 function bindActivity() {
   $$(".activity-filter").forEach((button) => button.addEventListener("click", () => {
+    state.activitySeverity = "";
     state.activityFilter = button.dataset.activityFilter;
     applyActivityFilters();
+    const stream = document.querySelector("#activityStream");
+    if (stream) stream.scrollTop = 0;
   }));
+  document.querySelector("#view-activity .attention-bars")?.addEventListener("click", (event) => {
+    const row = event.target.closest("[data-severity]");
+    if (!row) return;
+    const severity = row.dataset.severity;
+    state.activitySeverity = state.activitySeverity === severity ? "" : severity;
+    if (state.activitySeverity) state.activityFilter = "all";
+    applyActivityFilters();
+    const stream = document.querySelector("#activityStream");
+    if (stream) stream.scrollTop = 0;
+  });
   $("#activitySearch").addEventListener("input", (event) => {
     state.activitySearch = event.target.value.toLowerCase();
     applyActivityFilters();
   });
-  $("#markAllReviewed").addEventListener("click", () => {
-    $$(".risk-event").forEach((event) => event.classList.add("reviewed"));
-    showToast("Open risk events marked as reviewed");
-  });
-  $("#reviewAllRisk").addEventListener("click", () => {
+  $("#reviewAllRisk")?.addEventListener("click", () => {
+    state.activitySeverity = "";
     state.activityFilter = "needs-attention";
     applyActivityFilters();
-    showToast("Showing all events that need attention");
+    const stream = document.querySelector("#activityStream");
+    if (stream) stream.scrollTop = 0;
+    const attention = Array.from(document.querySelectorAll("#activityStream .stream-event")).filter((event) => !event.hidden).length;
+    showToast(attention ? "Showing " + attention + " events that need attention" : "No events need attention");
   });
   applyActivityFilters();
 }
