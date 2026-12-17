@@ -5874,3 +5874,32 @@ body:has(#view-activity.active) .content {
   opacity: 1;
   color: inherit;
 }
+
+#view-automations .automation-create {
+  position: fixed;
+  right: 28px;
+  bottom: 28px;
+  z-index: 46;
+  background: #fff;
+  color: var(--text);
+  border-color: var(--border);
+  box-shadow: 0 10px 24px rgba(15, 23, 42, .16);
+}
+#view-automations {
+  padding-bottom: 84px;
+}
+@media (max-width: 1080px) {
+  #view-automations .automation-create {
+    right: 18px;
+    bottom: 96px;
+  }
+}
+
+#view-automations .automation-create:hover,
+#view-automations .automation-create:active,
+#view-automations .automation-create:focus {
+  background: #fff;
+  color: var(--text);
+  border-color: var(--border);
+  box-shadow: none;
+}
