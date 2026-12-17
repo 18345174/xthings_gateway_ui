@@ -1,5 +1,5 @@
 (() => {
-  const state = { summary: null, pollTimer: null, snapshotTimer: null };
+  const state = { summary: null, pollTimer: null, snapshotTimer: null, liveSocket: null };
 
   const text = (value) => document.createTextNode(String(value));
   const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (character) => ({
@@ -2339,6 +2339,7 @@
         lockPollTimer = null;
         return;
       }
+      if (state.liveSocket && state.liveSocket.readyState === WebSocket.OPEN) return;
       if (lockPollInFlight) return;
       lockPollInFlight = true;
       refreshLiveLockDetail(deviceId, nodeId).catch((error) => console.error(error)).finally(() => { lockPollInFlight = false; });
@@ -2465,10 +2466,9 @@
     }, 1000);
   }
 
-  async function refresh() {
-    try {
-      state.summary = await api("/api/station/summary");
-      const devices = state.summary.devices || [];
+  function applySummary(summary) {
+    state.summary = summary;
+    const devices = state.summary.devices || [];
       if (pendingSwitch) {
         const match = devices.find((item) => item.id === pendingSwitch.id);
         if (match && match.switch_state === pendingSwitch.state) pendingSwitch = null;
@@ -2488,10 +2488,120 @@
       const lockId = modal && !modal.hidden ? modal.dataset.lockDevice : "";
       const openLock = lockId && state.summary.devices.find((item) => item.id === lockId && (item.control_type === "lock" || item.control_type === "sensor" || item.control_type === "switch" || item.control_type === "thermostat"));
       if (openLock) refreshLiveLockDetail(openLock.id, openLock.node_id).catch((error) => console.error(error));
+  }
+
+  function activityKey(item) {
+    return `${item.time}|${item.node_id}|${item.kind}|${item.message}`;
+  }
+
+  function mergeLiveReadings(device, readings) {
+    if (!Array.isArray(readings) || !Array.isArray(device.features)) return;
+    readings.forEach((reading) => {
+      device.features.forEach((feature) => {
+        if (reading.feature && feature.id !== reading.feature) return;
+        (feature.readings || []).forEach((item) => {
+          const sameLabel = item.label === reading.label;
+          const sameKey = (item.property_key || "") === (reading.property_key || "");
+          if (!sameLabel || !sameKey) return;
+          item.value = reading.value;
+          item.state = reading.state;
+          if ("unit" in reading) item.unit = reading.unit;
+        });
+      });
+    });
+  }
+
+  function mergeLiveDevice(device, patch) {
+    const readings = patch.readings;
+    Object.keys(patch).forEach((key) => {
+      if (key !== "readings") device[key] = patch[key];
+    });
+    mergeLiveReadings(device, readings);
+  }
+
+  function applyLiveUpdate(update) {
+    if (!state.summary) return;
+    (update.devices || []).forEach((patch) => {
+      const device = (state.summary.devices || []).find((item) => item.id === patch.id);
+      if (device) mergeLiveDevice(device, patch);
+      const cached = typeof lockDetailCache !== "undefined" ? lockDetailCache.get(patch.id) : null;
+      if (cached) mergeLiveDevice(cached, patch);
+    });
+    const activityDevices = new Set();
+    if (Array.isArray(update.activity) && update.activity.length) {
+      const seen = new Set((state.summary.activity_events || []).map(activityKey));
+      const added = update.activity.filter((item) => !seen.has(activityKey(item)));
+      if (added.length) state.summary.activity_events = [...added, ...(state.summary.activity_events || [])];
+      added.forEach((item) => {
+        activityDevices.add(item.device_id);
+        const row = {
+          time: item.time,
+          kind: item.kind,
+          message: item.message,
+          operation_method: item.operation_method || "",
+          user_id: null,
+          user_name: item.user_name || "",
+        };
+        const targets = [
+          (state.summary.devices || []).find((device) => device.id === item.device_id),
+          typeof lockDetailCache !== "undefined" ? lockDetailCache.get(item.device_id) : null,
+        ];
+        targets.forEach((device) => {
+          if (!device) return;
+          const log = Array.isArray(device.log) ? device.log : [];
+          const key = `${row.time}|${row.kind}|${row.message}`;
+          if (log.some((entry) => `${entry.time}|${entry.kind}|${entry.message}` === key)) return;
+          device.log = [...log, row].slice(-40);
+        });
+      });
+    }
+    renderStatus(state.summary);
+    renderOverview(state.summary);
+    renderDevices(state.summary);
+    renderLive(state.summary);
+    renderPocOnlyPages(state.summary);
+    const modal = document.getElementById("deviceControlModal");
+    const openId = modal && !modal.hidden ? modal.dataset.lockDevice : "";
+    const cached = openId && typeof lockDetailCache !== "undefined" ? lockDetailCache.get(openId) : null;
+    if (cached && ((update.devices || []).some((patch) => patch.id === openId) || activityDevices.has(openId))) {
+      if (modal.dataset.lockSignature !== lockViewSignature(cached)) paintLiveDeviceControl(cached);
+    }
+  }
+
+  async function refresh() {
+    try {
+      applySummary(await api("/api/station/summary"));
+      document.body.dataset.stationApi = "online";
     } catch (error) {
       document.body.dataset.stationApi = "offline";
       console.error("Station API refresh failed", error);
     }
+  }
+
+  function connectLive() {
+    const current = state.liveSocket;
+    if (current && (current.readyState === WebSocket.OPEN || current.readyState === WebSocket.CONNECTING)) return;
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    const socket = new WebSocket(`${proto}://${location.host}/api/station/live`);
+    state.liveSocket = socket;
+    socket.onopen = () => {
+      document.body.dataset.stationLive = "open";
+    };
+    socket.onmessage = (message) => {
+      try {
+        const payload = JSON.parse(message.data);
+        if (payload.type === "update") applyLiveUpdate(payload);
+      } catch (error) {
+        console.error("Station live update failed", error);
+      }
+    };
+    socket.onerror = () => socket.close();
+    socket.onclose = () => {
+      if (state.liveSocket === socket) state.liveSocket = null;
+      document.body.dataset.stationLive = "closed";
+      if (!state.pollTimer) state.pollTimer = window.setInterval(refresh, 20000);
+      window.setTimeout(connectLive, 2000);
+    };
   }
 
   function tickClock() {
@@ -2504,6 +2614,7 @@
   window.addEventListener("DOMContentLoaded", () => {
     tickClock();
     refresh();
+    connectLive();
     window.addEventListener("station:refresh", refresh);
     state.pollTimer = window.setInterval(refresh, 20000);
     state.snapshotTimer = window.setInterval(refreshSnapshots, 6000);

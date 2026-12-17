@@ -1,0 +1,613 @@
+"""Station-owned storage on the RK3568.
+
+Activity, rooms, and lock-user metadata live in one local SQLite file.
+Z-Wave JS, Home Assistant, Matter, and network keys stay in their own stores.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+VISIBLE_ACTIVITY_KINDS = frozenset({
+    "lock",
+    "unlock",
+    "alert",
+    "notice",
+    "fingerprint_add",
+    "fingerprint_delete",
+})
+ACTIVITY_KEEP_PER_NODE = 500
+ACTIVITY_KEEP_SECONDS = 180 * 24 * 60 * 60
+
+_LOCK = threading.Lock()
+
+
+def db_path() -> Path:
+    return Path(os.getenv("STATION_DB_FILE", "/opt/xthings-station/data/zwave/station.db"))
+
+
+def _areas_file() -> Path:
+    return Path(os.getenv("STATION_AREAS_FILE", "/opt/xthings-station/data/areas.json"))
+
+
+def _users_file() -> Path:
+    return Path(os.getenv("STATION_USER_METADATA_FILE", "/opt/xthings-station/data/zwave/user-metadata.json"))
+
+
+def _activity_file() -> Path:
+    return Path(os.getenv("STATION_ZWAVE_LOG_FILE", "/opt/xthings-station/data/zwave/device-log.jsonl"))
+
+
+def _connect() -> sqlite3.Connection:
+    path = db_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(path, timeout=5, isolation_level=None)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA journal_mode=WAL")
+    connection.execute("PRAGMA synchronous=NORMAL")
+    connection.execute("PRAGMA busy_timeout=5000")
+    return connection
+
+
+def _protect_files() -> None:
+    path = db_path()
+    for suffix in ("", "-wal", "-shm"):
+        candidate = Path(str(path) + suffix)
+        if candidate.exists():
+            os.chmod(candidate, 0o600)
+
+
+def _schema(connection: sqlite3.Connection) -> None:
+    connection.execute(
+        "CREATE TABLE IF NOT EXISTS station_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+    )
+    connection.execute(
+        "CREATE TABLE IF NOT EXISTS areas (name TEXT PRIMARY KEY, position INTEGER NOT NULL, is_default INTEGER NOT NULL DEFAULT 0)"
+    )
+    connection.execute(
+        "CREATE TABLE IF NOT EXISTS area_assignments (device_id TEXT PRIMARY KEY, area TEXT NOT NULL)"
+    )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS lock_users (
+            node_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            name TEXT NOT NULL DEFAULT '',
+            pin TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (node_id, user_id)
+        )
+        """
+    )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS lock_credentials (
+            node_id INTEGER NOT NULL,
+            credential_uuid TEXT NOT NULL,
+            user_id INTEGER NOT NULL,
+            name TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (node_id, credential_uuid)
+        )
+        """
+    )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS activity_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            time TEXT NOT NULL,
+            node_id INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            message TEXT NOT NULL,
+            operation_method TEXT NOT NULL DEFAULT '',
+            user_id INTEGER,
+            user_name TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS activity_node_time ON activity_events(node_id, time DESC, id DESC)"
+    )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS device_cards (
+            node_id INTEGER PRIMARY KEY,
+            card_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+
+
+def _text(value: object, limit: int) -> str:
+    if isinstance(value, dict):
+        value = value.get("name") or value.get("user_name") or ""
+    if not isinstance(value, str):
+        return ""
+    return value.strip()[:limit]
+
+
+def _pin(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    text = value.strip()
+    return text if text.isdigit() and 4 <= len(text) <= 10 else ""
+
+
+def _normalize_method(message: str, stored: str) -> str:
+    if stored == "Credential" and "Credential " in message:
+        stored = "Keypad"
+    if stored:
+        return stored[:40]
+    if "RF lock operation" in message or "RF unlock operation" in message:
+        return "RF"
+    if "Keypad lock operation" in message or "Keypad unlock operation" in message:
+        return "Keypad"
+    if "Manual lock operation" in message or "Manual unlock operation" in message:
+        return "Manual"
+    if "Auto lock" in message:
+        return "Auto Lock"
+    return ""
+
+
+def _activity_row(row: sqlite3.Row, include_node: bool) -> dict:
+    message = str(row["message"] or "")
+    user_id = row["user_id"]
+    item = {
+        "time": row["time"],
+        "kind": row["kind"],
+        "message": message[:180],
+        "operation_method": _normalize_method(message, str(row["operation_method"] or "")),
+        "user_id": user_id if isinstance(user_id, int) else None,
+        "user_name": str(row["user_name"] or ""),
+    }
+    if include_node:
+        item["node_id"] = row["node_id"]
+    return item
+
+
+def _prune_activity(connection: sqlite3.Connection) -> None:
+    cutoff = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - ACTIVITY_KEEP_SECONDS))
+    connection.execute("DELETE FROM activity_events WHERE time < ?", (cutoff,))
+    connection.execute(
+        """
+        DELETE FROM activity_events
+        WHERE id IN (
+            SELECT id FROM (
+                SELECT id, ROW_NUMBER() OVER (
+                    PARTITION BY node_id ORDER BY time DESC, id DESC
+                ) AS n
+                FROM activity_events
+            )
+            WHERE n > ?
+        )
+        """,
+        (ACTIVITY_KEEP_PER_NODE,),
+    )
+
+
+def _retire(path: Path) -> None:
+    if not path.exists():
+        return
+    backup = path.with_name(path.name + ".before-sqlite")
+    if not backup.exists():
+        path.replace(backup)
+
+
+def _write_areas_unlocked(connection: sqlite3.Connection, store: dict) -> None:
+    areas = []
+    for name in store.get("areas") if isinstance(store.get("areas"), list) else []:
+        text = _text(name, 80)
+        if text and text not in areas:
+            areas.append(text)
+    default = _text(store.get("default"), 80)
+    assignments = store.get("assignments") if isinstance(store.get("assignments"), dict) else {}
+    connection.execute("DELETE FROM areas")
+    connection.execute("DELETE FROM area_assignments")
+    for position, name in enumerate(areas):
+        connection.execute(
+            "INSERT INTO areas(name, position, is_default) VALUES(?, ?, ?)",
+            (name, position, 1 if name == default else 0),
+        )
+    for key, value in assignments.items():
+        device_id = _text(key, 120)
+        area = _text(value, 80)
+        if device_id and area:
+            connection.execute(
+                "INSERT OR REPLACE INTO area_assignments(device_id, area) VALUES(?, ?)",
+                (device_id, area),
+            )
+
+
+def _save_users_unlocked(connection: sqlite3.Connection, node_id: int, metadata: dict) -> None:
+    connection.execute("DELETE FROM lock_users WHERE node_id=?", (node_id,))
+    connection.execute("DELETE FROM lock_credentials WHERE node_id=?", (node_id,))
+    if not isinstance(metadata, dict):
+        return
+    for key, value in metadata.items():
+        if key == "_credentials":
+            continue
+        try:
+            user_id = int(key)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(value, str):
+            name, pin = _text(value, 80), ""
+        elif isinstance(value, dict):
+            name = _text(value.get("name") or value.get("user_name"), 80)
+            pin = _pin(value.get("pin"))
+        else:
+            continue
+        connection.execute(
+            "INSERT INTO lock_users(node_id, user_id, name, pin) VALUES(?, ?, ?, ?)",
+            (node_id, user_id, name, pin),
+        )
+    credentials = metadata.get("_credentials")
+    if not isinstance(credentials, dict):
+        return
+    for credential_uuid, item in credentials.items():
+        if not isinstance(credential_uuid, str) or not credential_uuid.strip() or not isinstance(item, dict):
+            continue
+        user_id = item.get("user_id")
+        if not isinstance(user_id, int):
+            continue
+        connection.execute(
+            """
+            INSERT INTO lock_credentials(node_id, credential_uuid, user_id, name)
+            VALUES(?, ?, ?, ?)
+            """,
+            (node_id, credential_uuid.strip()[:128], user_id, _text(item.get("name"), 80)),
+        )
+
+
+def _read_users_unlocked(connection: sqlite3.Connection, node_id: int) -> dict:
+    metadata: dict = {}
+    for row in connection.execute(
+        "SELECT user_id, name, pin FROM lock_users WHERE node_id=? ORDER BY user_id",
+        (node_id,),
+    ):
+        metadata[str(row["user_id"])] = {"name": row["name"] or "", "pin": row["pin"] or ""}
+    credentials = {}
+    for row in connection.execute(
+        "SELECT credential_uuid, user_id, name FROM lock_credentials WHERE node_id=?",
+        (node_id,),
+    ):
+        credentials[row["credential_uuid"]] = {"user_id": row["user_id"], "name": row["name"] or ""}
+    if credentials:
+        metadata["_credentials"] = credentials
+    return metadata
+
+
+def _import_json(connection: sqlite3.Connection) -> None:
+    areas_path = _areas_file()
+    if areas_path.is_file() and connection.execute("SELECT COUNT(*) FROM areas").fetchone()[0] == 0:
+        try:
+            raw = json.loads(areas_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            raw = {}
+        if isinstance(raw, dict):
+            _write_areas_unlocked(connection, raw)
+
+    users_path = _users_file()
+    user_count = connection.execute("SELECT COUNT(*) FROM lock_users").fetchone()[0]
+    credential_count = connection.execute("SELECT COUNT(*) FROM lock_credentials").fetchone()[0]
+    if users_path.is_file() and user_count == 0 and credential_count == 0:
+        try:
+            raw = json.loads(users_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            raw = {}
+        if isinstance(raw, dict):
+            for key, value in raw.items():
+                try:
+                    node_id = int(key)
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(value, dict):
+                    _save_users_unlocked(connection, node_id, value)
+
+    activity_path = _activity_file()
+    if activity_path.is_file() and connection.execute("SELECT COUNT(*) FROM activity_events").fetchone()[0] == 0:
+        try:
+            lines = activity_path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            lines = []
+        for line in lines:
+            try:
+                item = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(item, dict):
+                continue
+            kind = item.get("kind") if isinstance(item.get("kind"), str) else ""
+            if kind not in VISIBLE_ACTIVITY_KINDS:
+                continue
+            message = item.get("message")
+            node_id = item.get("node_id")
+            if not isinstance(message, str) or not message.strip() or not isinstance(node_id, int):
+                continue
+            user_id = item.get("user_id") if isinstance(item.get("user_id"), int) else None
+            connection.execute(
+                """
+                INSERT INTO activity_events
+                    (time, node_id, kind, message, operation_method, user_id, user_name)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(item.get("time") or ""),
+                    node_id,
+                    kind,
+                    message[:180],
+                    _text(item.get("operation_method"), 40),
+                    user_id,
+                    _text(item.get("user_name"), 80),
+                ),
+            )
+        _prune_activity(connection)
+
+    connection.execute(
+        "INSERT INTO station_meta(key, value) VALUES('json_imported', '1') "
+        "ON CONFLICT(key) DO UPDATE SET value='1'"
+    )
+
+
+def _source_backups() -> list[Path]:
+    paths = []
+    for path in (_areas_file(), _users_file(), _activity_file()):
+        backup = path.with_name(path.name + ".before-sqlite")
+        if path.exists() and not backup.exists():
+            paths.append(path)
+    return paths
+
+
+def _run(function, write: bool = False):
+    with _LOCK:
+        connection = _connect()
+        try:
+            _schema(connection)
+            connection.execute("BEGIN")
+            imported = connection.execute(
+                "SELECT value FROM station_meta WHERE key='json_imported'"
+            ).fetchone()
+            if imported is None:
+                _import_json(connection)
+            result = function(connection)
+            connection.execute("COMMIT")
+        except Exception:
+            try:
+                connection.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
+        finally:
+            connection.close()
+        _protect_files()
+        for path in _source_backups():
+            try:
+                _retire(path)
+            except OSError:
+                pass
+        return result
+
+
+def ensure_ready() -> None:
+    _run(lambda connection: None, write=True)
+
+
+def read_area_blob() -> dict:
+    def read(connection: sqlite3.Connection) -> dict:
+        areas = [row["name"] for row in connection.execute("SELECT name FROM areas ORDER BY position, name")]
+        default_row = connection.execute(
+            "SELECT name FROM areas WHERE is_default=1 ORDER BY position LIMIT 1"
+        ).fetchone()
+        assignments = {
+            row["device_id"]: row["area"]
+            for row in connection.execute("SELECT device_id, area FROM area_assignments")
+        }
+        return {
+            "areas": areas,
+            "default": default_row["name"] if default_row else "",
+            "assignments": assignments,
+        }
+
+    try:
+        return _run(read)
+    except sqlite3.Error as error:
+        raise OSError("station database could not be read") from error
+
+
+def write_area_blob(store: dict) -> None:
+    try:
+        _run(lambda connection: _write_areas_unlocked(connection, store), write=True)
+    except sqlite3.Error as error:
+        raise OSError("station database could not be written") from error
+
+
+def read_user_metadata(node_id: int) -> dict:
+    try:
+        return _run(lambda connection: _read_users_unlocked(connection, node_id))
+    except sqlite3.Error as error:
+        raise OSError("station database could not be read") from error
+
+
+def save_user_metadata(node_id: int, metadata: dict) -> None:
+    try:
+        _run(lambda connection: _save_users_unlocked(connection, node_id, metadata), write=True)
+    except sqlite3.Error as error:
+        raise OSError("station database could not be written") from error
+
+
+def delete_node(node_id: int) -> None:
+    def remove(connection: sqlite3.Connection) -> None:
+        connection.execute("DELETE FROM lock_users WHERE node_id=?", (node_id,))
+        connection.execute("DELETE FROM lock_credentials WHERE node_id=?", (node_id,))
+        connection.execute("DELETE FROM activity_events WHERE node_id=?", (node_id,))
+        connection.execute("DELETE FROM device_cards WHERE node_id=?", (node_id,))
+
+    try:
+        _run(remove, write=True)
+    except sqlite3.Error as error:
+        raise OSError("station database could not be written") from error
+
+
+def _without_secrets(value):
+    if isinstance(value, dict):
+        return {key: _without_secrets(item) for key, item in value.items() if key != "pin"}
+    if isinstance(value, list):
+        return [_without_secrets(item) for item in value]
+    return value
+
+
+def save_device_cards(devices: list[dict], header: dict) -> None:
+    def write(connection: sqlite3.Connection) -> None:
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        connection.execute("DELETE FROM device_cards")
+        for device in devices:
+            node_id = device.get("node_id") if isinstance(device, dict) else None
+            if not isinstance(node_id, int):
+                continue
+            connection.execute(
+                "INSERT INTO device_cards(node_id, card_json, updated_at) VALUES(?, ?, ?)",
+                (node_id, json.dumps(_without_secrets(device), ensure_ascii=False), now),
+            )
+        connection.execute(
+            """
+            INSERT INTO station_meta(key, value) VALUES('zwave_header', ?)
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value
+            """,
+            (json.dumps(_without_secrets(header), ensure_ascii=False),),
+        )
+
+    try:
+        _run(write, write=True)
+    except sqlite3.Error as error:
+        raise OSError("station database could not be written") from error
+
+
+def read_device_cards() -> tuple[list[dict], dict]:
+    def read(connection: sqlite3.Connection) -> tuple[list[dict], dict]:
+        cards = []
+        for row in connection.execute("SELECT card_json FROM device_cards ORDER BY node_id"):
+            try:
+                item = json.loads(row["card_json"])
+            except json.JSONDecodeError:
+                continue
+            if isinstance(item, dict):
+                cards.append(item)
+        header_row = connection.execute(
+            "SELECT value FROM station_meta WHERE key='zwave_header'"
+        ).fetchone()
+        header = {}
+        if header_row:
+            try:
+                parsed = json.loads(header_row["value"])
+            except json.JSONDecodeError:
+                parsed = {}
+            if isinstance(parsed, dict):
+                header = parsed
+        return cards, header
+
+    try:
+        return _run(read)
+    except sqlite3.Error as error:
+        raise OSError("station database could not be read") from error
+
+
+def append_activity(
+    node_id: int,
+    kind: str,
+    message: str,
+    operation_method: str = "",
+    user_id: int | None = None,
+    user_name: str = "",
+) -> dict | None:
+    if kind not in VISIBLE_ACTIVITY_KINDS or not isinstance(message, str) or not message.strip():
+        return None
+    if not isinstance(node_id, int):
+        return None
+    recorded = {
+        "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "node_id": node_id,
+        "kind": kind,
+        "message": message[:180],
+        "operation_method": _text(operation_method, 40),
+        "user_name": _text(user_name, 80),
+    }
+
+    def insert(connection: sqlite3.Connection) -> None:
+        connection.execute(
+            """
+            INSERT INTO activity_events
+                (time, node_id, kind, message, operation_method, user_id, user_name)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                recorded["time"],
+                node_id,
+                kind,
+                recorded["message"],
+                recorded["operation_method"],
+                user_id if isinstance(user_id, int) else None,
+                recorded["user_name"],
+            ),
+        )
+        _prune_activity(connection)
+
+    try:
+        _run(insert, write=True)
+    except sqlite3.Error as error:
+        raise OSError("station database could not be written") from error
+    return recorded
+
+
+def activity_for_node(node_id: int, limit: int = 40) -> list[dict]:
+    def read(connection: sqlite3.Connection) -> list[dict]:
+        rows = connection.execute(
+            """
+            SELECT time, node_id, kind, message, operation_method, user_id, user_name
+            FROM activity_events
+            WHERE node_id=?
+            ORDER BY time DESC, id DESC
+            LIMIT ?
+            """,
+            (node_id, limit),
+        ).fetchall()
+        return [_activity_row(row, include_node=False) for row in reversed(rows)]
+
+    try:
+        return _run(read)
+    except sqlite3.Error as error:
+        raise OSError("station database could not be read") from error
+
+
+def activity_for_nodes(node_ids: list[int], limit: int = 40) -> list[dict]:
+    clean = [node_id for node_id in node_ids if isinstance(node_id, int)]
+    if not clean:
+        return []
+
+    def read(connection: sqlite3.Connection) -> list[dict]:
+        placeholders = ",".join("?" for _ in clean)
+        rows = connection.execute(
+            f"""
+            SELECT time, node_id, kind, message, operation_method, user_id, user_name
+            FROM (
+                SELECT id, time, node_id, kind, message, operation_method, user_id, user_name,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY node_id ORDER BY time DESC, id DESC
+                       ) AS n
+                FROM activity_events
+                WHERE node_id IN ({placeholders})
+            )
+            WHERE n <= ?
+            ORDER BY time DESC, id DESC
+            """,
+            (*clean, limit),
+        ).fetchall()
+        return [_activity_row(row, include_node=True) for row in rows]
+
+    try:
+        return _run(read)
+    except sqlite3.Error as error:
+        raise OSError("station database could not be read") from error

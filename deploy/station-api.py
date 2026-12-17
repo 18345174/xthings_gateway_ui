@@ -3,8 +3,11 @@
 
 from __future__ import annotations
 
+import base64
 import calendar
+import hashlib
 import json
+import struct
 import gzip
 import mimetypes
 import os
@@ -21,6 +24,8 @@ from dataclasses import dataclass
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+import station_store
 
 import websocket
 
@@ -53,8 +58,8 @@ DEFAULT_AREAS = ["Unassigned"]
 
 def read_area_store() -> dict:
     try:
-        data = json.loads(AREAS_FILE.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        data = station_store.read_area_blob()
+    except OSError:
         data = {}
     areas = []
     for name in data.get("areas") if isinstance(data.get("areas"), list) else []:
@@ -77,8 +82,7 @@ def read_area_store() -> dict:
 
 
 def write_area_store(store: dict) -> None:
-    AREAS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    AREAS_FILE.write_text(json.dumps(store, ensure_ascii=False), encoding="utf-8")
+    station_store.write_area_blob(store)
 
 
 def device_area(device_id: str, fallback: str = "") -> str:
@@ -1434,17 +1438,13 @@ def clear_removed_node_data(node_id: int) -> None:
     _reported_lock.pop(node_id, None)
     _command_until.pop(node_id, None)
     try:
-        data = json.loads(USER_METADATA_FILE.read_text(encoding="utf-8"))
-        if isinstance(data, dict) and str(node_id) in data:
-            data.pop(str(node_id), None)
-            USER_METADATA_FILE.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-    except (OSError, json.JSONDecodeError):
+        station_store.delete_node(node_id)
+    except OSError:
         pass
-    for path in (DEVICE_LOG_FILE, DIAGNOSTIC_EVENT_FILE):
-        try:
-            _rewrite_jsonl_without_node(path, node_id)
-        except OSError:
-            pass
+    try:
+        _rewrite_jsonl_without_node(DIAGNOSTIC_EVENT_FILE, node_id)
+    except OSError:
+        pass
     try:
         _purge_node_cache(node_id)
     except OSError:
@@ -1470,15 +1470,7 @@ def metadata_user_pin(metadata: dict, user_id: int) -> str:
 
 
 def save_node_user_metadata(node_id: int, metadata: dict) -> None:
-    USER_METADATA_FILE.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        data = json.loads(USER_METADATA_FILE.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        data = {}
-    if not isinstance(data, dict):
-        data = {}
-    data[str(node_id)] = metadata
-    USER_METADATA_FILE.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    station_store.save_user_metadata(node_id, metadata)
 
 
 def ensure_station_pin(node_id: int, user_id: int, name: str) -> str:
@@ -1504,21 +1496,15 @@ def ensure_station_pin(node_id: int, user_id: int, name: str) -> str:
 
 def read_user_metadata(node_id: int) -> dict:
     try:
-        data = json.loads(USER_METADATA_FILE.read_text(encoding="utf-8"))
-        value = data.get(str(node_id), {})
+        value = station_store.read_user_metadata(node_id)
         return value if isinstance(value, dict) else {}
-    except (OSError, json.JSONDecodeError):
+    except OSError:
         return {}
 
 
 def write_user_metadata(node_id: int, users: list[dict]) -> None:
     try:
-        USER_METADATA_FILE.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            data = json.loads(USER_METADATA_FILE.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            data = {}
-        existing = data.get(str(node_id), {})
+        existing = read_user_metadata(node_id)
         if not isinstance(existing, dict):
             existing = {}
         metadata = {}
@@ -1540,8 +1526,7 @@ def write_user_metadata(node_id: int, users: list[dict]) -> None:
             credential_uuid = find_credential_uuid(item)
             if credential_uuid and isinstance(user_id, int):
                 metadata.setdefault("_credentials", {})[credential_uuid] = {"user_id": user_id, "name": name}
-        data[str(node_id)] = metadata
-        USER_METADATA_FILE.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        save_node_user_metadata(node_id, metadata)
     except OSError:
         pass
 
@@ -1556,19 +1541,19 @@ def append_device_log(node_id: int, kind: str, message: str, operation_method: s
             operation_method = "Manual"
         elif "Auto lock" in message:
             operation_method = "Auto Lock"
-    DEVICE_LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
-    entry = {
-        "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "node_id": node_id,
-        "kind": kind,
-        "message": message[:180],
-        "operation_method": operation_method[:40] if operation_method else "",
-        "user_id": user_id if isinstance(user_id, int) else None,
-        "user_name": metadata_user_name(read_user_metadata(node_id), user_id) if isinstance(user_id, int) else "",
-    }
-    with _DEVICE_LOG_LOCK:
-        with DEVICE_LOG_FILE.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    try:
+        recorded = station_store.append_activity(
+            node_id,
+            kind,
+            message,
+            operation_method,
+            user_id if isinstance(user_id, int) else None,
+            metadata_user_name(read_user_metadata(node_id), user_id) if isinstance(user_id, int) else "",
+        )
+    except OSError:
+        return
+    if recorded:
+        queue_live_activity(recorded)
 
 
 def find_credential_uuid(value) -> str | None:
@@ -1743,6 +1728,8 @@ def record_lock_notification(message: dict) -> None:
     node_id = event.get("nodeId")
     if not isinstance(node_id, int):
         return
+    if live_event_matters(event, args):
+        schedule_live_snapshot(node_id)
     if event.get("event") in ("credential learn progress", "credential learn completed"):
         user_id = args.get("userId")
         credential_type = args.get("credentialType")
@@ -1964,27 +1951,11 @@ def visible_device_log_entry(item: dict) -> dict | None:
     }
 
 
-def iter_device_log():
-    if not DEVICE_LOG_FILE.exists():
-        return
-    for line in DEVICE_LOG_FILE.read_text(encoding="utf-8").splitlines():
-        try:
-            item = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(item, dict):
-            yield item
-
-
 def read_device_log(node_id: int) -> list[dict]:
-    entries = []
-    for item in iter_device_log():
-        if item.get("node_id") != node_id:
-            continue
-        entry = visible_device_log_entry(item)
-        if entry:
-            entries.append(entry)
-    return entries[-40:]
+    try:
+        return station_store.activity_for_node(node_id, limit=40)
+    except OSError:
+        return []
 
 
 def activity_events(devices: list[dict]) -> list[dict]:
@@ -1994,32 +1965,29 @@ def activity_events(devices: list[dict]) -> list[dict]:
         for device in devices
         if isinstance(device.get("node_id"), int)
     }
-    grouped: dict[int, list[dict]] = {node_id: [] for node_id in by_node}
-    for item in iter_device_log():
-        node_id = item.get("node_id")
-        if node_id not in grouped:
-            continue
-        entry = visible_device_log_entry(item)
-        if entry:
-            grouped[node_id].append(entry)
+    try:
+        rows = station_store.activity_for_nodes(list(by_node), limit=40)
+    except OSError:
+        return []
     merged = []
-    for node_id, entries in grouped.items():
-        device = by_node[node_id]
-        for entry in entries[-40:]:
-            merged.append(
-                {
-                    "time": entry["time"],
-                    "node_id": node_id,
-                    "device_id": device.get("id") or f"zwave-node-{node_id}",
-                    "device_name": device.get("name") or f"Node {node_id}",
-                    "area": device.get("area") or "",
-                    "control_type": device.get("control_type") or "",
-                    "kind": entry["kind"],
-                    "message": entry["message"],
-                    "operation_method": entry["operation_method"],
-                    "user_name": entry["user_name"],
-                }
-            )
+    for entry in rows:
+        device = by_node.get(entry.get("node_id"))
+        if not device:
+            continue
+        merged.append(
+            {
+                "time": entry["time"],
+                "node_id": entry["node_id"],
+                "device_id": device.get("id") or f"zwave-node-{entry['node_id']}",
+                "device_name": device.get("name") or f"Node {entry['node_id']}",
+                "area": device.get("area") or "",
+                "control_type": device.get("control_type") or "",
+                "kind": entry["kind"],
+                "message": entry["message"],
+                "operation_method": entry["operation_method"],
+                "user_name": entry["user_name"],
+            }
+        )
     merged.sort(key=lambda entry: entry.get("time") or "", reverse=True)
     return merged
 
@@ -2059,13 +2027,7 @@ def cache_single_credential(node_id: int, user_id: int, name: str) -> None:
             return
         metadata = read_user_metadata(node_id)
         metadata.setdefault("_credentials", {})[credential_uuid] = {"user_id": user_id, "name": name}
-        USER_METADATA_FILE.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            all_metadata = json.loads(USER_METADATA_FILE.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            all_metadata = {}
-        all_metadata[str(node_id)] = metadata
-        USER_METADATA_FILE.write_text(json.dumps(all_metadata, ensure_ascii=False), encoding="utf-8")
+        save_node_user_metadata(node_id, metadata)
     except Exception:
         return
 
@@ -2085,13 +2047,7 @@ def cache_credential_uuid_map(node_id: int) -> None:
             user_id = find_event_user_id(credential)
             if credential_uuid and isinstance(user_id, int):
                 mapping[credential_uuid] = {"user_id": user_id, "name": metadata.get(str(user_id), "")}
-        USER_METADATA_FILE.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            all_metadata = json.loads(USER_METADATA_FILE.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            all_metadata = {}
-        all_metadata[str(node_id)] = metadata
-        USER_METADATA_FILE.write_text(json.dumps(all_metadata, ensure_ascii=False), encoding="utf-8")
+        save_node_user_metadata(node_id, metadata)
     except Exception:
         return
 
@@ -2254,13 +2210,7 @@ def add_lock_user(node_id: int, payload: dict, command_classes: list[str]) -> di
     metadata = read_user_metadata(node_id)
     metadata[str(user_id)] = {"name": name, "pin": pin}
     try:
-        USER_METADATA_FILE.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            all_metadata = json.loads(USER_METADATA_FILE.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            all_metadata = {}
-        all_metadata[str(node_id)] = metadata
-        USER_METADATA_FILE.write_text(json.dumps(all_metadata, ensure_ascii=False), encoding="utf-8")
+        save_node_user_metadata(node_id, metadata)
     except OSError:
         pass
     return {"user_id": user_id, "name": name, "method": method, "active": True}
@@ -3030,7 +2980,35 @@ def discover_cameras(states: list[dict]) -> list[dict]:
     return cameras
 
 
-def summary() -> dict:
+def station_zwave_view(live: bool = False) -> tuple[dict, list[dict]]:
+    """Page loads read the last stored device cards. A device report refreshes them."""
+    if not live:
+        try:
+            devices, header = station_store.read_device_cards()
+        except OSError:
+            devices, header = [], {}
+        if devices:
+            return header, devices
+    network = zwave_network_state()
+    devices = (network or {}).get("devices", [])
+    header = {
+        "server_ready": bool(network and network.get("server_ready")),
+        "controller": (network or {}).get("controller"),
+        "version": (network or {}).get("version"),
+        "paired_nodes": (network or {}).get("paired_nodes", len(devices)),
+        "ready_nodes": (network or {}).get("ready_nodes", 0),
+        "all_nodes_ready": (network or {}).get("all_nodes_ready", False),
+        "security_configured": (network or {}).get("security_configured", {}),
+    }
+    if network:
+        try:
+            station_store.save_device_cards(devices, header)
+        except OSError as error:
+            print(f"device state save failed: {error}")
+    return header, devices
+
+
+def summary(live: bool = False) -> dict:
     states: list[dict] = []
     config: dict = {}
     ha_status = "not_configured"
@@ -3047,9 +3025,8 @@ def summary() -> dict:
     onvif_online = sum(1 for camera in cameras if camera["online"])
     matter_up = tcp_health(MATTER_HOST, MATTER_PORT)
     zwave_ui_up = http_health("http://127.0.0.1:8091")
-    zwave_network = zwave_network_state()
-    zwave_up = bool(zwave_network and zwave_network["server_ready"])
-    zwave_devices = (zwave_network or {}).get("devices", [])
+    zwave_network, zwave_devices = station_zwave_view(live)
+    zwave_up = bool(zwave_network and zwave_network.get("server_ready"))
     devices = [*cameras, *zwave_devices]
     online = sum(1 for device in devices if device["online"])
     adapter_paths = []
@@ -3145,6 +3122,245 @@ def camera_detail(entity_id: str) -> dict:
     }
 
 
+
+_WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+_LIVE_NOTICE = threading.Event()
+
+
+def live_event_matters(event: dict, args: dict) -> bool:
+    """State and device reports should refresh open pages. Statistics should not."""
+    name = event.get("event")
+    if name in {"statistics updated", "metadata updated"}:
+        return False
+    if name in {"value updated", "value added"}:
+        prop = args.get("property")
+        if isinstance(prop, str) and "statistic" in prop.lower():
+            return False
+    return True
+
+
+_LIVE_GUARD = threading.Lock()
+_LIVE_NODES: set[int] = set()
+_LIVE_ACTIVITY: list[dict] = []
+_LAST_DEVICE_STATE: dict[int, str] = {}
+_LIVE_STATE_FIELDS = (
+    "id", "node_id", "name", "area", "online", "ready", "state", "status_label",
+    "lock_state", "door_status", "bolt_status", "switch_state", "battery",
+    "thermostat", "sensor_page", "control_type", "control_available",
+)
+_LIVE_SKIP_FEATURES = {"Configuration", "Identity", "Version", "Firmware update", "User codes", "User credentials"}
+
+
+def queue_live_activity(entry: dict) -> None:
+    with _LIVE_GUARD:
+        _LIVE_ACTIVITY.append(entry)
+    _LIVE_NOTICE.set()
+
+
+def schedule_live_snapshot(node_id: int | None = None) -> None:
+    if isinstance(node_id, int):
+        with _LIVE_GUARD:
+            _LIVE_NODES.add(node_id)
+    _LIVE_NOTICE.set()
+
+
+def _compact_device(device: dict) -> dict:
+    compact = {key: device.get(key) for key in _LIVE_STATE_FIELDS}
+    readings = []
+    for feature in device.get("features") or []:
+        if not isinstance(feature, dict) or feature.get("title") in _LIVE_SKIP_FEATURES:
+            continue
+        for reading in feature.get("readings") or []:
+            if not isinstance(reading, dict):
+                continue
+            readings.append({
+                "feature": feature.get("id"),
+                "label": reading.get("label"),
+                "value": reading.get("value"),
+                "state": reading.get("state"),
+                "unit": reading.get("unit"),
+                "property_key": reading.get("property_key"),
+            })
+    compact["readings"] = readings
+    return compact
+
+
+def _present_activity(entry: dict, devices: list[dict]) -> dict:
+    device = next((item for item in devices if item.get("node_id") == entry.get("node_id")), {})
+    node_id = entry.get("node_id")
+    return {
+        "time": entry.get("time"),
+        "node_id": node_id,
+        "device_id": device.get("id") or f"zwave-node-{node_id}",
+        "device_name": device.get("name") or f"Node {node_id}",
+        "area": device.get("area") or "",
+        "control_type": device.get("control_type") or "",
+        "kind": entry.get("kind"),
+        "message": entry.get("message"),
+        "operation_method": entry.get("operation_method") or "",
+        "user_name": entry.get("user_name") or "",
+    }
+
+
+def _ws_frame(opcode: int, payload: bytes) -> bytes:
+    length = len(payload)
+    header = bytearray([0x80 | (opcode & 0x0F)])
+    if length < 126:
+        header.append(length)
+    elif length < 65536:
+        header.append(126)
+        header.extend(struct.pack("!H", length))
+    else:
+        header.append(127)
+        header.extend(struct.pack("!Q", length))
+    return bytes(header) + payload
+
+
+def _read_exact(reader, size: int) -> bytes:
+    chunks = bytearray()
+    while len(chunks) < size:
+        part = reader.read(size - len(chunks))
+        if not part:
+            raise ConnectionError("WebSocket closed")
+        chunks.extend(part)
+    return bytes(chunks)
+
+
+def _read_ws_frame(reader):
+    first, second = _read_exact(reader, 2)
+    opcode = first & 0x0F
+    masked = bool(second & 0x80)
+    length = second & 0x7F
+    if length == 126:
+        length = struct.unpack("!H", _read_exact(reader, 2))[0]
+    elif length == 127:
+        length = struct.unpack("!Q", _read_exact(reader, 8))[0]
+    if length > 1_048_576:
+        raise ConnectionError("WebSocket frame is too large")
+    mask = _read_exact(reader, 4) if masked else b""
+    payload = _read_exact(reader, length) if length else b""
+    if mask:
+        payload = bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload))
+    return opcode, payload
+
+
+class _SocketReader:
+    def __init__(self, sock) -> None:
+        self.sock = sock
+
+    def read(self, size: int) -> bytes:
+        try:
+            return self.sock.recv(size)
+        except socket.timeout as error:
+            raise TimeoutError from error
+
+
+class LiveClient:
+    def __init__(self, sock) -> None:
+        self.sock = sock
+        self.lock = threading.Lock()
+        self.open = True
+        self.ready = False
+
+    def send_text(self, text: str, initial: bool = False) -> None:
+        self._send(_ws_frame(0x1, text.encode()), initial)
+
+    def send_control(self, opcode: int, payload: bytes = b"") -> None:
+        self._send(_ws_frame(opcode, payload), initial=True)
+
+    def _send(self, frame: bytes, initial: bool) -> None:
+        with self.lock:
+            if not self.open or (not initial and not self.ready):
+                return
+            self.sock.sendall(frame)
+            if initial:
+                self.ready = True
+
+    def mark_closed(self) -> None:
+        with self.lock:
+            self.open = False
+            self.ready = False
+
+
+class LiveHub:
+    def __init__(self) -> None:
+        self.clients: set[LiveClient] = set()
+        self.lock = threading.Lock()
+
+    def add(self, client: LiveClient) -> None:
+        with self.lock:
+            self.clients.add(client)
+
+    def discard(self, client: LiveClient) -> None:
+        with self.lock:
+            self.clients.discard(client)
+
+    def broadcast(self, payload: dict) -> None:
+        text = json.dumps(payload, ensure_ascii=False)
+        with self.lock:
+            clients = list(self.clients)
+        for client in clients:
+            try:
+                client.send_text(text)
+            except OSError:
+                client.mark_closed()
+                self.discard(client)
+
+
+LIVE = LiveHub()
+
+
+def live_snapshot_loop() -> None:
+    while True:
+        _LIVE_NOTICE.wait()
+        time.sleep(0.35)
+        _LIVE_NOTICE.clear()
+        with _LIVE_GUARD:
+            nodes = set(_LIVE_NODES)
+            _LIVE_NODES.clear()
+            activity = list(_LIVE_ACTIVITY)
+            _LIVE_ACTIVITY.clear()
+        devices: list[dict] = []
+        if nodes:
+            try:
+                payload = summary(live=True)
+            except Exception as error:
+                print(f"live device update failed: {error}")
+                payload = None
+            if payload is not None:
+                devices = [item for item in payload.get("devices", []) if item.get("kind") == "zwave"]
+        with _LIVE_GUARD:
+            activity.extend(_LIVE_ACTIVITY)
+            _LIVE_ACTIVITY.clear()
+        if activity and not devices:
+            try:
+                stored, _header = station_store.read_device_cards()
+            except OSError:
+                stored = []
+            devices = stored
+        changed = []
+        for node_id in nodes:
+            device = next((item for item in devices if item.get("node_id") == node_id), None)
+            if not device:
+                continue
+            compact = _compact_device(device)
+            learning = read_fingerprint_learn_status(node_id)
+            if learning:
+                compact["fingerprint_learning"] = learning
+            encoded = json.dumps(compact, ensure_ascii=False, sort_keys=True, default=str)
+            if _LAST_DEVICE_STATE.get(node_id) == encoded and not any(item.get("node_id") == node_id for item in activity):
+                continue
+            _LAST_DEVICE_STATE[node_id] = encoded
+            changed.append(compact)
+        presented = [_present_activity(item, devices) for item in activity]
+        if not changed and not presented:
+            continue
+        with LIVE.lock:
+            if not LIVE.clients:
+                continue
+        LIVE.broadcast({"type": "update", "devices": changed, "activity": presented})
+
+
 class Handler(SimpleHTTPRequestHandler):
     server_version = "XthingsStation/0.1"
 
@@ -3179,6 +3395,48 @@ class Handler(SimpleHTTPRequestHandler):
     def send_error_json(self, status: int, message: str) -> None:
         self.send_json({"error": message}, status)
 
+    def serve_live_socket(self) -> None:
+        upgrade = (self.headers.get("Upgrade") or "").lower()
+        key = (self.headers.get("Sec-WebSocket-Key") or "").strip()
+        if upgrade != "websocket" or not key:
+            self.send_error_json(HTTPStatus.BAD_REQUEST, "WebSocket upgrade required")
+            return
+        accept = base64.b64encode(hashlib.sha1((key + _WS_GUID).encode()).digest()).decode()
+        self.close_connection = True
+        self.send_response(101, "Switching Protocols")
+        self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Sec-WebSocket-Accept", accept)
+        self.end_headers()
+        self.wfile.flush()
+        client = LiveClient(self.connection)
+        client.ready = True
+        LIVE.add(client)
+        reader = _SocketReader(self.connection)
+        try:
+            # An idle page sends nothing. Time out only to send a keepalive ping.
+            self.connection.settimeout(30)
+            while client.open:
+                try:
+                    opcode, payload = _read_ws_frame(reader)
+                except TimeoutError:
+                    client.send_control(0x9, b"")
+                    continue
+                if opcode == 0x8:
+                    client.send_control(0x8, payload[:125])
+                    break
+                if opcode == 0x9:
+                    client.send_control(0xA, payload[:125])
+        except (ConnectionError, OSError, ValueError):
+            return
+        finally:
+            client.mark_closed()
+            LIVE.discard(client)
+            try:
+                self.connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
     def do_GET(self) -> None:
         path = urllib.parse.urlsplit(self.path).path
         if path == "/api/station/health":
@@ -3189,6 +3447,9 @@ class Handler(SimpleHTTPRequestHandler):
                     "uptime_seconds": int(time.monotonic() - STARTED_AT),
                 }
             )
+            return
+        if path == "/api/station/live":
+            self.serve_live_socket()
             return
         if path == "/api/station/summary":
             try:
@@ -3202,11 +3463,17 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if match := re.fullmatch(r"/api/station/zwave/node/(\d+)", path):
             node_id = int(match.group(1))
-            network = zwave_network_state() or {}
-            device = next(
-                (item for item in network.get("devices", []) if item.get("node_id") == node_id),
-                None,
-            )
+            try:
+                stored, _header = station_store.read_device_cards()
+            except OSError:
+                stored = []
+            device = next((item for item in stored if item.get("node_id") == node_id), None)
+            if device is None:
+                network = zwave_network_state() or {}
+                device = next(
+                    (item for item in network.get("devices", []) if item.get("node_id") == node_id),
+                    None,
+                )
             if device is None:
                 self.send_error_json(HTTPStatus.NOT_FOUND, "Z-Wave node not found")
                 return
@@ -3617,7 +3884,10 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 def main() -> None:
+    station_store.ensure_ready()
     threading.Thread(target=watch_lock_notifications, name="zwave-lock-log", daemon=True).start()
+    threading.Thread(target=live_snapshot_loop, name="station-live-snapshot", daemon=True).start()
+    threading.Thread(target=lambda: summary(live=True), name="station-store-seed", daemon=True).start()
     UI_DIR.mkdir(parents=True, exist_ok=True)
     mimetypes.add_type("application/vnd.apple.mpegurl", ".m3u8")
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
