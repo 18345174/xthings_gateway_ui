@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Xthings Station · Cloud control center</title>
     <link rel="stylesheet" href="/css/styles.css?v=20261216-nav-icons" />
-    <link rel="stylesheet" href="/css/station-live.css?v=20261217-notification-rules" />
+    <link rel="stylesheet" href="/css/station-live.css?v=20261217-logo-home" />
     <link rel="stylesheet" href="/css/dashboard.css?v=20261214-weather-fx" />
   </head>
   <body>
@@ -61,56 +61,10 @@
       </defs>
     </svg>
     <div class="app-shell" id="appShell">
-      <aside class="sidebar" id="sidebar">
-        <button class="sidebar-close" id="closeTabletNav" type="button" aria-label="Close navigation">×</button>
-        <div class="brand-lockup">
-          <div class="brand-mark">×</div>
-          <div><strong>Xthings</strong><span>Cloud</span></div>
-        </div>
-
-        <div class="station-picker">
-          <span class="eyebrow">ACTIVE STATION</span>
-          <button class="station-picker-button" id="stationPicker">
-            <span class="station-avatar" role="img" aria-label="Xthings logo"></span>
-            <span><strong>Station Pro</strong><small>Station · HLS-001</small></span>
-            <span class="chevron">⌄</span>
-          </button>
-          <div class="station-connection"><i></i> Connected through reverse proxy</div>
-        </div>
-
-        <nav class="side-nav" aria-label="Station navigation">
-          <p class="nav-label">WORKSPACE</p>
-          <button class="nav-item active" data-view="overview"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-home"/></svg></span><span>Home</span></button>
-            <button class="nav-item" data-view="dashboard"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-dashboard"/></svg></span><span>Dashboard</span></button>
-          <button class="nav-item" data-view="activity"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-activity"/></svg></span><span>Activity</span></button>
-          <button class="nav-item" data-view="devices"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-devices"/></svg></span><span>Devices</span></button>
-          <button class="nav-item" data-view="automations"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-automations"/></svg></span><span>Automations</span></button>
-          <p class="nav-label nav-label-spaced">MEDIA</p>
-          <button class="nav-item" data-view="live"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-cameras"/></svg></span><span>Live view</span><b class="live-badge">LIVE</b></button>
-          <button class="nav-item" data-view="playback"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-playback"/></svg></span><span>Playback</span></button>
-          <p class="nav-label nav-label-spaced">ADMINISTRATION</p>
-          <button class="nav-item" data-view="settings"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-settings"/></svg></span><span>System settings</span></button>
-          <button class="nav-item" data-view="account"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-account"/></svg></span><span>Account & access</span></button>
-        </nav>
-
-        <div class="sidebar-footer">
-          <div class="cloud-bridge-card">
-            <div class="bridge-icon">↔</div>
-            <div><strong>Local Station API</strong><span>LAN POC · cloud relay pending</span></div>
-            <span class="status-dot"></span>
-          </div>
-          <button class="support-link" id="openHelp">?  Station guide</button>
-        </div>
-      </aside>
-
       <div class="main-shell">
         <header class="topbar">
           <div class="topbar-leading">
-            <button class="tablet-nav-toggle station-menu-button" id="openTabletNav" type="button" aria-label="Open Station menu" aria-expanded="false">
-              <span class="mini-brand-mark" aria-hidden="true"></span>
-              <span class="station-menu-copy"><strong>Station Pro</strong><small>Station</small></span>
-              <span class="menu-glyph" aria-hidden="true">☰</span>
-            </button>
+            <button class="station-logo-button" type="button" data-view="dashboard" aria-label="Dashboard"><img class="station-logo" src="/assets/xthings-logo.svg" alt="" /></button>
             <div class="breadcrumbs"><span>Xthings Cloud</span><i>/</i><strong id="breadcrumbLabel">Home</strong></div>
           </div>
           <nav class="primary-nav" aria-label="Primary navigation">
@@ -128,13 +82,20 @@
               </button>
               <div class="notification-panel" id="notificationPanel" hidden role="dialog" aria-label="Notifications"></div>
             </div>
-            <button class="user-menu" id="userMenu" type="button" aria-label="Account"><span class="user-avatar">PW</span></button>
+            <div class="account-menu">
+              <button class="user-menu" id="userMenu" type="button" aria-label="Account menu" aria-haspopup="menu" aria-expanded="false" aria-controls="accountMenu"><span class="user-avatar">PW</span></button>
+              <div class="account-panel" id="accountMenu" hidden role="menu">
+                <button type="button" data-view="playback" role="menuitem">Playback</button>
+                <button type="button" data-view="settings" role="menuitem">System settings</button>
+                <button type="button" data-view="account" role="menuitem">Account &amp; access</button>
+              </div>
+            </div>
           </div>
         </header>
 
         <main class="content" id="content">
-          <section class="view" id="view-dashboard" aria-label="Dashboard"></section>
-          <section class="view active" id="view-overview">
+          <section class="view active" id="view-dashboard" aria-label="Dashboard"></section>
+          <section class="view" id="view-overview">
             <div class="page-heading heading-with-action home-page-heading">
               <div class="home-heading-copy"><h1>Home</h1></div>
               <div class="heading-actions"><button class="button button-secondary" id="refreshOverview">↻ Refresh</button></div>
@@ -302,8 +263,7 @@
     </div>
 
     <nav class="mobile-dock" aria-label="Mobile navigation">
-      <button class="nav-item active" data-view="overview"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-home"/></svg></span><span>Home</span></button>
-            <button class="nav-item" data-view="dashboard"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-dashboard"/></svg></span><span>Dashboard</span></button>
+      <button class="nav-item active" data-view="dashboard"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-dashboard"/></svg></span><span>Dashboard</span></button>
       <button class="nav-item" data-view="activity"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-activity"/></svg></span><span>Activity</span></button>
       <button class="nav-item" data-view="devices"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-devices"/></svg></span><span>Devices</span></button>
       <button class="nav-item" data-view="live"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-cameras"/></svg></span><span>Cameras</span></button>
@@ -311,7 +271,6 @@
     </nav>
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
-    <div class="sidebar-scrim" id="sidebarScrim"></div>
     <div class="modal-backdrop" id="riskEventModal" hidden>
       <div class="risk-event-modal" role="dialog" aria-modal="true" aria-labelledby="riskEventModalTitle" aria-describedby="riskEventModalSummary">
         <button class="modal-close" data-close-modal aria-label="Close risk event details">×</button>
@@ -418,8 +377,8 @@
     <script src="/vendor/hls.min.js"></script>
     <script src="/vendor/lucide.min.js?v=20261216-plain-cards"></script>
     <script src="/js/device-catalog.js?v=20261216-no-demo"></script>
-    <script src="/js/app.js?v=20261217-notification-rules"></script>
-    <script src="/js/station-live.js?v=20261217-notification-rules"></script>
+    <script src="/js/app.js?v=20261217-logo-home"></script>
+    <script src="/js/station-live.js?v=20261217-logo-home"></script>
     <script src="/js/dashboard.js?v=20261214-weather-fx2"></script>
   </body>
 </html>

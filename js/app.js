@@ -1,5 +1,5 @@
 const state = {
-  view: "overview",
+  view: "dashboard",
   filter: "all",
   search: "",
   activityFilter: "all",
@@ -1687,9 +1687,8 @@ function bindActivity() {
 }
 
 function bindModals() {
-  $("#openHelp").addEventListener("click", () => openModal("#helpModal"));
+  $("#openHelp")?.addEventListener("click", () => openModal("#helpModal"));
   $("#openLogin").addEventListener("click", () => openModal("#authModal"));
-  $("#userMenu").addEventListener("click", () => { showView("account"); });
   $$("[data-close-modal]").forEach((button) => button.addEventListener("click", () => closeModal(button.closest(".modal-backdrop"))));
   $$(".modal-backdrop").forEach((backdrop) => backdrop.addEventListener("click", (event) => { if (event.target === backdrop) closeModal(backdrop); }));
   $$("[data-auth-tab]").forEach((button) => button.addEventListener("click", () => setAuthTab(button.dataset.authTab)));
@@ -1704,7 +1703,6 @@ function bindTabletNavigation() {
   $("#openTabletNav")?.addEventListener("click", openTabletNav);
   $("#closeTabletNav")?.addEventListener("click", closeTabletNav);
   $("#sidebarScrim")?.addEventListener("click", closeTabletNav);
-  $("#mobileMore")?.addEventListener("click", openTabletNav);
   $("#openTabletNav")?.setAttribute("aria-expanded", "false");
 }
 
@@ -1738,7 +1736,8 @@ function init() {
   bindSync();
   setAuthTab("login");
   const savedView = location.hash.replace(/^#/, "");
-  if (viewLabels[savedView]) showView(savedView);
+  const openingView = savedView === "overview" || savedView === "home" || !viewLabels[savedView] ? "dashboard" : savedView;
+  showView(openingView);
 }
 
 init();

@@ -509,7 +509,11 @@
       const willOpen = panel.hidden;
       panel.hidden = !willOpen;
       button.setAttribute("aria-expanded", String(willOpen));
-      if (willOpen) ensureNotificationActivity().finally(renderNotifications);
+      if (willOpen) {
+        document.getElementById("accountMenu")?.setAttribute("hidden", "");
+        document.getElementById("userMenu")?.setAttribute("aria-expanded", "false");
+        ensureNotificationActivity().finally(renderNotifications);
+      }
     });
     panel.addEventListener("click", (event) => {
       event.stopPropagation();
@@ -537,6 +541,34 @@
       const signature = visibleNotifications(summary).map((item) => `${item.key}|${item.age}`).join("\n");
       if (signature !== notificationSignature) renderNotifications();
     }, 15000);
+  }
+
+
+  function bindAccountMenu() {
+    const root = document.querySelector(".account-menu");
+    const button = document.getElementById("userMenu");
+    const panel = document.getElementById("accountMenu");
+    if (!root || !button || !panel || root.dataset.bound === "true") return;
+    root.dataset.bound = "true";
+    const setOpen = (open) => {
+      panel.hidden = !open;
+      button.setAttribute("aria-expanded", String(open));
+      if (open) closeNotificationPanel();
+    };
+    const toggle = (event) => {
+      event.stopPropagation();
+      setOpen(panel.hidden);
+    };
+    button.addEventListener("click", toggle);
+    document.getElementById("mobileMore")?.addEventListener("click", toggle);
+    panel.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (event.target.closest("[data-view]")) setOpen(false);
+    });
+    document.addEventListener("click", () => setOpen(false));
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") setOpen(false);
+    });
   }
 
   function renderStatus(summary) {
@@ -2880,6 +2912,7 @@
 
   function activeView() {
     const hash = location.hash.replace(/^#/, "");
+    if (hash === "overview" || hash === "home") return "dashboard";
     if (pageRoutes[hash] || ["automations", "playback", "account"].includes(hash)) return hash;
     const active = document.querySelector(".view.active");
     return active ? active.id.replace(/^view-/, "") : "overview";
@@ -2997,6 +3030,7 @@
   if (typeof showView === "function") {
     const innerShowView = showView;
     window.showView = function (view) {
+      if (view === "overview" || view === "home") view = "dashboard";
       innerShowView(view);
       loadPage(view);
     };
@@ -3004,6 +3038,7 @@
 
   window.addEventListener("DOMContentLoaded", () => {
     bindNotifications();
+    bindAccountMenu();
     tickClock();
     loadPage(activeView());
     connectLive();

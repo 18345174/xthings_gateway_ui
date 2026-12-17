@@ -5795,3 +5795,82 @@ body:has(#view-activity.active) .content {
     height: min(42vh, calc(100dvh - 88px));
   }
 }
+
+.account-menu {
+  position: relative;
+}
+
+.account-panel {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  z-index: 70;
+  display: grid;
+  min-width: 196px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 18px 44px rgba(15, 23, 42, 0.16);
+}
+
+.account-panel[hidden] {
+  display: none;
+}
+
+.account-panel button {
+  min-height: 40px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+}
+
+.account-panel button:hover,
+.account-panel button.active {
+  background: var(--surface-muted);
+  color: var(--primary);
+}
+
+.station-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  color: var(--text);
+}
+
+.station-logo {
+  display: block;
+  height: 32px;
+  width: auto;
+}
+
+.station-logo-button {
+  display: block;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  cursor: default;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.station-logo-button:hover,
+.station-logo-button:active,
+.station-logo-button:focus,
+.station-logo-button:focus-visible {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  outline: none;
+  transform: none;
+  opacity: 1;
+  color: inherit;
+}
