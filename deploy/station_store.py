@@ -582,6 +582,31 @@ def activity_for_node(node_id: int, limit: int = 40) -> list[dict]:
         raise OSError("station database could not be read") from error
 
 
+def recent_activity(node_ids: list[int], limit: int = 100) -> list[dict]:
+    clean = [node_id for node_id in node_ids if isinstance(node_id, int)]
+    if not clean:
+        return []
+
+    def read(connection: sqlite3.Connection) -> list[dict]:
+        placeholders = ",".join("?" for _ in clean)
+        rows = connection.execute(
+            f"""
+            SELECT time, node_id, kind, message, operation_method, user_id, user_name
+            FROM activity_events
+            WHERE node_id IN ({placeholders})
+            ORDER BY time DESC, id DESC
+            LIMIT ?
+            """,
+            (*clean, limit),
+        ).fetchall()
+        return [_activity_row(row, include_node=True) for row in rows]
+
+    try:
+        return _run(read)
+    except sqlite3.Error as error:
+        raise OSError("station database could not be read") from error
+
+
 def activity_for_nodes(node_ids: list[int], limit: int = 40) -> list[dict]:
     clean = [node_id for node_id in node_ids if isinstance(node_id, int)]
     if not clean:

@@ -1,5 +1,5 @@
 (() => {
-  const state = { summary: null, pollTimer: null, snapshotTimer: null, liveSocket: null };
+  const state = { summary: null, snapshotTimer: null, liveSocket: null };
 
   const text = (value) => document.createTextNode(String(value));
   const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (character) => ({
@@ -93,13 +93,21 @@
     }
     if (device.control_type !== "sensor") return [];
     const readings = [];
-    (device.features || []).forEach((feature) => {
-      if (["Configuration", "Identity", "Version", "Firmware update"].includes(feature.title)) return;
-      (feature.readings || []).forEach((reading) => {
+    const listed = Array.isArray(device.readings) ? device.readings : null;
+    if (listed) {
+      listed.forEach((reading) => {
         const value = sensorReadingValue(reading);
-        if (value) readings.push({ label: reading.label || feature.title, value, unit: typeof reading.unit === "string" ? reading.unit : "" });
+        if (value) readings.push({ label: reading.label || "", value, unit: typeof reading.unit === "string" ? reading.unit : "" });
       });
-    });
+    } else {
+      (device.features || []).forEach((feature) => {
+        if (["Configuration", "Identity", "Version", "Firmware update"].includes(feature.title)) return;
+        (feature.readings || []).forEach((reading) => {
+          const value = sensorReadingValue(reading);
+          if (value) readings.push({ label: reading.label || feature.title, value, unit: typeof reading.unit === "string" ? reading.unit : "" });
+        });
+      });
+    }
     const kind = sensorKind(device);
     const active = sensorDisplayActive(device, kind, readings, sensorEvents(device));
     if (kind === "climate") {
@@ -182,7 +190,8 @@
         aiConfidence: level,
       });
     }
-    if (!summary.connectors.zwave_js.adapter_available) {
+    const zwave = summary.connectors?.zwave_js;
+    if (zwave && !zwave.adapter_available) {
       items.push({
         id: "zwave-controller-offline",
         railOrder: 1000,
@@ -203,8 +212,7 @@
         facts: [["Detected", "Just now"], ["Service", "Z-Wave JS"], ["Adapter", "Not detected"], ["Affected feature", "Device inclusion"]],
         recommendation: "Connect a supported Z-Wave controller, then refresh Station status.",
       });
-    } else if (summary.connectors.zwave_js.status === "connected" && !summary.connectors.zwave_js.all_nodes_ready) {
-      const zwave = summary.connectors.zwave_js;
+    } else if (zwave && zwave.status === "connected" && !zwave.all_nodes_ready) {
       items.push({
         id: "zwave-network-warning",
         railOrder: 1001,
@@ -279,9 +287,9 @@
   }
 
   function renderStatus(summary) {
-    const connectors = summary.connectors;
+    const connectors = summary.connectors || {};
     document.querySelectorAll(".poc-status-strip").forEach((strip) => strip.remove());
-    document.querySelectorAll(".nav-item[data-view='devices'] b").forEach((badge) => {
+    if (summary.counts) document.querySelectorAll(".nav-item[data-view='devices'] b").forEach((badge) => {
       badge.textContent = String(summary.counts.devices);
     });
     document.querySelectorAll(".nav-item[data-view='automations'] b").forEach((badge) => {
@@ -295,8 +303,8 @@
       userIdentity.querySelector("strong").textContent = "POC Owner";
       userIdentity.querySelector("small").textContent = "Local admin";
     }
-    setText("#syncButton span", `${summary.counts.online} devices synced`);
-    setText(".station-connection", connectors.onvif.status === "connected" ? "Station online · local POC" : "Station degraded");
+    if (summary.counts) setText("#syncButton span", `${summary.counts.online} devices synced`);
+    if (connectors.onvif) setText(".station-connection", connectors.onvif.status === "connected" ? "Station online · local POC" : "Station degraded");
   }
 
   function renderOverview(summary) {
@@ -2516,6 +2524,7 @@
     Object.keys(patch).forEach((key) => {
       if (key !== "readings") device[key] = patch[key];
     });
+    if (Array.isArray(readings)) device.readings = readings;
     mergeLiveReadings(device, readings);
   }
 
@@ -2555,11 +2564,7 @@
         });
       });
     }
-    renderStatus(state.summary);
-    renderOverview(state.summary);
-    renderDevices(state.summary);
-    renderLive(state.summary);
-    renderPocOnlyPages(state.summary);
+    renderPage(activeView());
     const modal = document.getElementById("deviceControlModal");
     const openId = modal && !modal.hidden ? modal.dataset.lockDevice : "";
     const cached = openId && typeof lockDetailCache !== "undefined" ? lockDetailCache.get(openId) : null;
@@ -2568,14 +2573,94 @@
     }
   }
 
-  async function refresh() {
+  const pageRoutes = {
+    overview: "/api/station/home",
+    devices: "/api/station/devices",
+    activity: "/api/station/activity",
+    live: "/api/station/cameras",
+    settings: "/api/station/connectors",
+  };
+
+  function activeView() {
+    const hash = location.hash.replace(/^#/, "");
+    if (pageRoutes[hash] || ["automations", "playback", "account"].includes(hash)) return hash;
+    const active = document.querySelector(".view.active");
+    return active ? active.id.replace(/^view-/, "") : "overview";
+  }
+
+  function mergePage(view, payload) {
+    const summary = state.summary || {};
+    if (view === "overview" || view === "devices") {
+      summary.devices = payload.devices || [];
+      summary.counts = payload.counts || summary.counts;
+      if (payload.areas) summary.areas = payload.areas;
+      if (payload.default_area) summary.default_area = payload.default_area;
+      if (payload.connectors) summary.connectors = payload.connectors;
+      if (payload.station) summary.station = payload.station;
+    } else if (view === "activity") {
+      summary.activity_events = payload.activity_events || [];
+    } else if (view === "live") {
+      summary.cameras = payload.cameras || [];
+      summary.connectors = { ...(summary.connectors || {}), ...(payload.connectors || {}) };
+    } else if (view === "settings") {
+      summary.connectors = payload.connectors || summary.connectors;
+      if (payload.station) summary.station = payload.station;
+    }
+    state.summary = summary;
+    return summary;
+  }
+
+  function renderPage(view) {
+    const summary = state.summary;
+    if (!summary) return;
+    if (view === "overview" && summary.devices && summary.connectors) renderOverview(summary);
+    if (view === "devices" && summary.devices) renderDevices(summary);
+    if (view === "live" && Array.isArray(summary.cameras)) renderLive({ ...summary, devices: summary.cameras });
+    if (view === "settings" && summary.connectors?.zwave_js) renderSettings(summary);
+    if (view === "activity" || view === "automations" || view === "playback" || view === "account") renderPocOnlyPages(summary);
+    if (summary.counts || summary.connectors) renderStatus(summary);
+  }
+
+  let pageLoad = 0;
+
+  async function loadPage(view) {
+    const path = pageRoutes[view];
+    const token = ++pageLoad;
+    if (!path) {
+      renderPage(view);
+      return;
+    }
     try {
-      applySummary(await api("/api/station/summary"));
+      const payload = await api(path);
+      if (token !== pageLoad) return;
+      const summary = mergePage(view, payload);
+      const devices = summary.devices || [];
+      if (pendingSwitch) {
+        const match = devices.find((item) => item.id === pendingSwitch.id);
+        if (match && match.switch_state === pendingSwitch.state) pendingSwitch = null;
+      }
+      if (pendingLock) {
+        const match = devices.find((item) => item.id === pendingLock.id);
+        if (match && match.lock_state === pendingLock.state) pendingLock = null;
+      }
+      renderPage(view);
+      if (view === "overview" || view === "devices") {
+        restoreOpenLock();
+        const modal = document.getElementById("deviceControlModal");
+        const lockId = modal && !modal.hidden ? modal.dataset.lockDevice : "";
+        const openLock = lockId && devices.find((item) => item.id === lockId);
+        if (openLock) refreshLiveLockDetail(openLock.id, openLock.node_id).catch((error) => console.error(error));
+      }
       document.body.dataset.stationApi = "online";
     } catch (error) {
+      if (token !== pageLoad) return;
       document.body.dataset.stationApi = "offline";
-      console.error("Station API refresh failed", error);
+      console.error("Station page failed", error);
     }
+  }
+
+  async function refresh() {
+    await loadPage(activeView());
   }
 
   function connectLive() {
@@ -2599,7 +2684,6 @@
     socket.onclose = () => {
       if (state.liveSocket === socket) state.liveSocket = null;
       document.body.dataset.stationLive = "closed";
-      if (!state.pollTimer) state.pollTimer = window.setInterval(refresh, 20000);
       window.setTimeout(connectLive, 2000);
     };
   }
@@ -2611,12 +2695,19 @@
     document.querySelectorAll("[data-home-clock]").forEach((clock) => { clock.textContent = value; });
   }
 
+  if (typeof showView === "function") {
+    const innerShowView = showView;
+    window.showView = function (view) {
+      innerShowView(view);
+      loadPage(view);
+    };
+  }
+
   window.addEventListener("DOMContentLoaded", () => {
     tickClock();
-    refresh();
+    loadPage(activeView());
     connectLive();
     window.addEventListener("station:refresh", refresh);
-    state.pollTimer = window.setInterval(refresh, 20000);
     state.snapshotTimer = window.setInterval(refreshSnapshots, 6000);
     window.setInterval(tickClock, 1000);
   });

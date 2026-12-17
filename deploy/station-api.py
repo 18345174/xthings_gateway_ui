@@ -1958,15 +1958,15 @@ def read_device_log(node_id: int) -> list[dict]:
         return []
 
 
-def activity_events(devices: list[dict]) -> list[dict]:
-    """Recent activity for every current device, using the same log the device page shows."""
+def activity_events(devices: list[dict], limit: int = 100) -> list[dict]:
+    """The newest activity rows for the page, not a full log for every device."""
     by_node = {
         device.get("node_id"): device
         for device in devices
         if isinstance(device.get("node_id"), int)
     }
     try:
-        rows = station_store.activity_for_nodes(list(by_node), limit=40)
+        rows = station_store.recent_activity(list(by_node), limit=limit)
     except OSError:
         return []
     merged = []
@@ -3008,6 +3008,52 @@ def station_zwave_view(live: bool = False) -> tuple[dict, list[dict]]:
     return header, devices
 
 
+_SUMMARY_DEVICE_FIELDS = (
+    "id", "kind", "name", "area", "protocol", "transport", "state", "status_label",
+    "online", "ready", "node_id", "device_class", "control_type", "icon", "secure",
+    "security_missing", "control_available", "switch_state", "lock_state",
+    "door_status", "bolt_status", "battery", "sensor_page", "access_note",
+    "primary_entity_id", "snapshot_url", "profile",
+)
+_SUMMARY_SKIP_FEATURES = {"Configuration", "Identity", "Version", "Firmware update", "User codes", "User credentials"}
+
+
+def summary_device(device: dict) -> dict:
+    """List payload: current state only. Configuration stays on the device endpoint."""
+    if device.get("kind") != "zwave":
+        return device
+    compact = {key: device.get(key) for key in _SUMMARY_DEVICE_FIELDS if key in device or key in ("id", "node_id")}
+    thermostat = device.get("thermostat")
+    if isinstance(thermostat, dict):
+        mode = thermostat.get("mode") if isinstance(thermostat.get("mode"), dict) else {}
+        operating = thermostat.get("operating_state") if isinstance(thermostat.get("operating_state"), dict) else {}
+        compact["thermostat"] = {
+            "mode": {"value": mode.get("value"), "label": mode.get("label")},
+            "operating_state": {"value": operating.get("value"), "label": operating.get("label")},
+            "temperature": thermostat.get("temperature"),
+            "humidity": thermostat.get("humidity"),
+        }
+    else:
+        compact["thermostat"] = None
+    readings = []
+    for feature in device.get("features") or []:
+        if not isinstance(feature, dict) or feature.get("title") in _SUMMARY_SKIP_FEATURES:
+            continue
+        for reading in feature.get("readings") or []:
+            if not isinstance(reading, dict):
+                continue
+            readings.append({
+                "label": reading.get("label") or feature.get("title"),
+                "value": reading.get("value"),
+                "state": reading.get("state"),
+                "unit": reading.get("unit"),
+            })
+    compact["readings"] = readings
+    log = [item for item in (device.get("log") or []) if isinstance(item, dict)]
+    compact["log"] = log[-5:]
+    return compact
+
+
 def summary(live: bool = False) -> dict:
     states: list[dict] = []
     config: dict = {}
@@ -3027,7 +3073,7 @@ def summary(live: bool = False) -> dict:
     zwave_ui_up = http_health("http://127.0.0.1:8091")
     zwave_network, zwave_devices = station_zwave_view(live)
     zwave_up = bool(zwave_network and zwave_network.get("server_ready"))
-    devices = [*cameras, *zwave_devices]
+    devices = [summary_device(device) for device in (*cameras, *zwave_devices)]
     online = sum(1 for device in devices if device["online"])
     adapter_paths = []
     onboard = Path("/dev/ttyS1")
@@ -3089,6 +3135,148 @@ def summary(live: bool = False) -> dict:
         "activity_events": activity_events(devices),
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
     }
+
+
+def _adapter_paths() -> list[str]:
+    adapter_paths = []
+    onboard = Path("/dev/ttyS1")
+    if onboard.exists():
+        adapter_paths.append(str(onboard))
+    adapter_paths.extend(
+        str(path)
+        for pattern in ("ttyACM*", "ttyUSB*")
+        for path in Path("/dev").glob(pattern)
+    )
+    return adapter_paths
+
+
+def _ha_view() -> tuple[str, dict, list[dict]]:
+    states: list[dict] = []
+    config: dict = {}
+    ha_status = "not_configured"
+    if HA.available:
+        try:
+            states = HA.states()
+            config = HA.config()
+            ha_status = "connected"
+        except Exception:
+            states = []
+            config = {}
+            ha_status = "offline"
+    return ha_status, config, discover_cameras(states)
+
+
+def _connectors(ha_status: str, config: dict, cameras: list[dict], zwave_network: dict | None) -> tuple[dict, dict]:
+    onvif_online = sum(1 for camera in cameras if camera.get("online"))
+    matter_up = tcp_health(MATTER_HOST, MATTER_PORT)
+    zwave_ui_up = http_health("http://127.0.0.1:8091")
+    zwave_up = bool(zwave_network and zwave_network.get("server_ready"))
+    adapter_paths = _adapter_paths()
+    station = {
+        "name": "Xthings Station POC",
+        "host": socket.gethostname(),
+        "timezone": config.get("time_zone", "Asia/Shanghai"),
+        "version": config.get("version"),
+        "uptime_seconds": int(time.monotonic() - STARTED_AT),
+    }
+    connectors = {
+        "home_assistant": {
+            "status": ha_status,
+            "url": "http://127.0.0.1:8123",
+            "version": config.get("version"),
+        },
+        "onvif": {
+            "status": "connected" if onvif_online == len(cameras) else "degraded",
+            "online": onvif_online,
+            "total": len(cameras),
+        },
+        "matter_js": {
+            "status": "ready" if matter_up else "offline",
+            "controller": "Matter.js 0.18.1",
+            "websocket": "127.0.0.1:5580",
+            "paired_nodes": 0,
+        },
+        "zwave_js": {
+            "status": "connected" if zwave_up else "ready" if zwave_ui_up else "offline",
+            "ui_status": "ready" if zwave_ui_up else "starting",
+            "websocket": f"127.0.0.1:{ZWAVE_PORT}",
+            "adapter": adapter_paths[0] if adapter_paths else None,
+            "adapter_available": bool(adapter_paths),
+            "controller": (zwave_network or {}).get("controller"),
+            "server_version": (zwave_network or {}).get("version"),
+            "paired_nodes": (zwave_network or {}).get("paired_nodes", 0),
+            "ready_nodes": (zwave_network or {}).get("ready_nodes", 0),
+            "all_nodes_ready": (zwave_network or {}).get("all_nodes_ready", False),
+            "security_configured": (zwave_network or {}).get("security_configured", {}),
+            "inclusion": zwave_inclusion_state(),
+        },
+    }
+    return station, connectors
+
+
+def _catalog(include_cameras: bool) -> dict:
+    cameras: list[dict] = []
+    ha_status, config = "not_configured", {}
+    if include_cameras:
+        ha_status, config, cameras = _ha_view()
+    zwave_network, zwave_devices = station_zwave_view(False)
+    devices = [summary_device(device) for device in (*cameras, *zwave_devices)]
+    areas = read_area_store()
+    return {
+        "devices": devices,
+        "areas": areas["areas"],
+        "default_area": areas["default"],
+        "counts": {
+            "devices": len(devices),
+            "online": sum(1 for device in devices if device.get("online")),
+            "areas": len({device.get("area") for device in devices}),
+        },
+        "cameras": cameras,
+        "zwave_network": zwave_network,
+        "ha_status": ha_status,
+        "config": config,
+    }
+
+
+def home_page() -> dict:
+    catalog = _catalog(include_cameras=True)
+    station, connectors = _connectors(catalog["ha_status"], catalog["config"], catalog["cameras"], catalog["zwave_network"])
+    return {
+        "station": station,
+        "connectors": connectors,
+        "devices": catalog["devices"],
+        "counts": catalog["counts"],
+    }
+
+
+def devices_page() -> dict:
+    catalog = _catalog(include_cameras=True)
+    _station, connectors = _connectors(catalog["ha_status"], catalog["config"], catalog["cameras"], catalog["zwave_network"])
+    return {
+        "devices": catalog["devices"],
+        "areas": catalog["areas"],
+        "default_area": catalog["default_area"],
+        "counts": catalog["counts"],
+        "connectors": connectors,
+    }
+
+
+def activity_page() -> dict:
+    _header, devices = station_zwave_view(False)
+    return {"activity_events": activity_events([summary_device(device) for device in devices])}
+
+
+def cameras_page() -> dict:
+    ha_status, config, cameras = _ha_view()
+    _station, connectors = _connectors(ha_status, config, cameras, None)
+    return {"cameras": cameras, "connectors": {"onvif": connectors["onvif"], "home_assistant": connectors["home_assistant"]}}
+
+
+def connectors_page() -> dict:
+    ha_status, config, cameras = _ha_view()
+    zwave_network, _devices = station_zwave_view(False)
+    station, connectors = _connectors(ha_status, config, cameras, zwave_network)
+    return {"station": station, "connectors": connectors}
 
 
 def camera_detail(entity_id: str) -> dict:
@@ -3450,6 +3638,20 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if path == "/api/station/live":
             self.serve_live_socket()
+            return
+        page_routes = {
+            "/api/station/home": home_page,
+            "/api/station/devices": devices_page,
+            "/api/station/activity": activity_page,
+            "/api/station/cameras": cameras_page,
+            "/api/station/connectors": connectors_page,
+        }
+        if path in page_routes:
+            try:
+                self.send_json(page_routes[path]())
+            except Exception as error:
+                self.log_error("page failed: %s", error)
+                self.send_error_json(503, "Station page unavailable")
             return
         if path == "/api/station/summary":
             try:
