@@ -4,8 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Xthings Station · Cloud control center</title>
-    <link rel="stylesheet" href="/css/styles.css?v=20261216-nav-icons" />
-    <link rel="stylesheet" href="/css/station-live.css?v=20261217-automation-fab" />
+    <link rel="stylesheet" href="/css/styles.css?v=20261220-activity-clock" />
+    <link rel="stylesheet" href="/css/station-live.css?v=20261220-activity-clock" />
     <link rel="stylesheet" href="/css/dashboard.css?v=20261214-weather-fx" />
   </head>
   <body>
@@ -205,7 +205,8 @@
           </section>
 
           <section class="view" id="view-activity">
-            <div class="activity-toolbar panel"><div class="activity-filter-group"><button class="activity-filter active" data-activity-filter="all">All</button><button class="activity-filter" data-activity-filter="needs-attention">Needs attention</button><button class="activity-filter" data-activity-filter="Devices">Devices</button><button class="activity-filter" data-activity-filter="Automation">Automations</button><button class="activity-filter" data-activity-filter="Security">Security</button><button class="activity-filter" data-activity-filter="Sensors">Sensors</button></div><div class="activity-toolbar-right"><label class="activity-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg><input id="activitySearch" type="search" placeholder="Search activity" aria-label="Search activity" /></label></div></div>
+            <div class="page-heading page-title-heading"><h1>Activity</h1></div>
+            <div class="activity-toolbar panel"><div class="activity-filter-group"><button class="activity-filter active" data-activity-filter="all">All</button><button class="activity-filter" data-activity-filter="needs-attention">Needs attention</button><button class="activity-filter" data-activity-filter="Devices">Devices</button><button class="activity-filter" data-activity-filter="Automation">Automations</button><button class="activity-filter" data-activity-filter="Security">Security</button><button class="activity-filter" data-activity-filter="Cameras">Cameras</button><button class="activity-filter" data-activity-filter="Sensors">Sensors</button></div><div class="activity-toolbar-right"><label class="activity-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg><input id="activitySearch" type="search" placeholder="Search activity" aria-label="Search activity" /></label></div></div>
             <div class="activity-layout"><div class="activity-stream" id="activityStream">
               <div class="stream-day"><span>Today</span><b>November 24, 2026</b></div>
               <article class="stream-event risk-event" data-event-type="VLM" data-event-risk="true" data-event-search="vlm back gate person camera risk"><span class="stream-time">12:42<small>2 min ago</small></span><span class="stream-line"><i class="stream-dot critical"></i></span><div class="stream-event-body"><div class="stream-event-heading"><span class="event-type-badge vlm">VLM risk</span><span class="event-source">Back garden camera</span><button class="event-more">⋮</button></div><h3>Person detected near the back gate</h3><p>VLM classified the scene as <strong>possible perimeter intrusion</strong> with 92% confidence. No matching household member was recognized.</p><div class="event-actions"><button class="mini-button" data-action="Open back garden live view">Open live view</button><button class="text-button" data-action="Acknowledge VLM risk">Acknowledge</button></div></div></article>
@@ -222,18 +223,50 @@
           </section>
 
           <section class="view" id="view-devices">
+            <div class="page-heading page-title-heading"><h1>Devices</h1></div>
             <div class="device-page-head"><div class="area-filter-row"><button class="area-pill active" data-area-filter="all">All rooms <b>0</b></button><button class="button button-secondary area-manage-button" id="manageAreas">Manage Rooms</button></div><div class="device-page-tools"><div class="filter-row device-view-row"><div class="search-field search-field-collapsed" id="deviceSearchWrap"><button class="search-toggle" id="deviceSearchToggle" type="button" aria-label="Search devices">⌕</button><input id="deviceSearch" aria-label="Search devices" placeholder="Search devices, rooms, or protocols" /></div><button class="view-toggle active" type="button" data-device-layout="cards">▦ Cards</button><button class="view-toggle" type="button" data-device-layout="list">☷ List</button></div></div></div>
             <div class="device-grid" id="deviceGrid"></div>
             <button class="button button-secondary add-device-button" type="button" data-action="Add device">＋ Add device</button>
           </section>
 
           <section class="view" id="view-automations">
-            <div class="automation-layout"><div class="automation-list"><div class="section-row compact"><div><h2 class="section-title">Your automations <span class="count-badge">5</span></h2></div><div class="segmented"><button class="selected">All</button><button>Active</button><button>Paused</button></div></div>
-              <article class="automation-card"><div class="automation-card-top"><div class="automation-symbol purple">☾</div><div><h3>Night security</h3></div><label class="switch"><input type="checkbox" checked /><span></span></label></div><div class="rule-flow"><span class="flow-label">WHEN</span><span class="rule-token">22:30</span><span class="flow-arrow">→</span><span class="rule-token">Everyone home</span><span class="flow-label">THEN</span><span class="rule-token action">Lock 2 doors</span><span class="rule-token action">Arm perimeter</span></div><div class="automation-meta"><span>Last ran 2 min ago</span><span>Runs on Station</span><button class="text-button">Edit</button></div></article>
-              <article class="automation-card"><div class="automation-card-top"><div class="automation-symbol blue">☼</div><div><h3>Morning comfort</h3></div><label class="switch"><input type="checkbox" checked /><span></span></label></div><div class="rule-flow"><span class="flow-label">WHEN</span><span class="rule-token">07:00</span><span class="flow-arrow">→</span><span class="rule-token">Weekdays</span><span class="flow-label">THEN</span><span class="rule-token action">Heat pump 22°C</span><span class="rule-token action">Open shades</span></div><div class="automation-meta"><span>Last ran yesterday</span><span>Runs on Station</span><button class="text-button">Edit</button></div></article>
-              <article class="automation-card"><div class="automation-card-top"><div class="automation-symbol orange">◉</div><div><h3>Garden watering</h3></div><label class="switch"><input type="checkbox" /><span></span></label></div><div class="rule-flow"><span class="flow-label">WHEN</span><span class="rule-token">06:30</span><span class="flow-arrow">→</span><span class="rule-token">Tomorrow</span><span class="flow-label">THEN</span><span class="rule-token action">Open valve 12m</span></div><div class="automation-meta"><span>Paused by owner</span><span>Runs on Station</span><button class="text-button">Edit</button></div></article>
-            </div><aside class="automation-side panel"><div class="panel-heading"><div><h2>Run history</h2></div></div><div class="history-list"><div><span class="history-dot success"></span><div><strong>Night security</strong><small>Locked 2 doors · completed</small></div><time>12:41</time></div><div><span class="history-dot success"></span><div><strong>Washer finished</strong><small>Notification sent · completed</small></div><time>12:22</time></div><div><span class="history-dot warn"></span><div><strong>Garden watering</strong><small>Skipped · rule paused</small></div><time>06:30</time></div></div><button class="button button-secondary button-block" data-action="View run history">View full history</button></aside></div>
+            <div class="automation-browser">
+            <div class="page-heading page-title-heading"><h1>Automations</h1></div>
+            <div class="segmented automation-filters" role="tablist" aria-label="Automation state">
+              <button class="selected" type="button" data-automation-filter="all">All</button>
+              <button type="button" data-automation-filter="active">Active</button>
+              <button type="button" data-automation-filter="paused">Paused</button>
+            </div>
+            <div class="automation-layout">
+              <div class="automation-list">
+              <article class="automation-card automation-row" data-automation-state="active" data-icon="moon" data-when-type="time" data-when-time="22:30" data-when-device="" data-when-state="" data-condition-type="device" data-condition-device="Bolt Z-wave FP" data-condition-state="Unlocked" data-then-type="device" data-then-device="Bolt Z-wave FP" data-then-action="Lock">
+                <div class="automation-card-top"><div class="automation-symbol purple"><i data-lucide="moon"></i></div><div><h3>Lock the door at night</h3></div></div>
+                <div class="rule-flow"><span class="flow-label">WHEN</span><span class="rule-token">22:30</span><span class="flow-arrow">→</span><span class="rule-token">Unlocked</span><span class="flow-label">THEN</span><span class="rule-token action">Lock Bolt Z-wave FP</span></div>
+                <div class="automation-card-actions"><label class="switch"><input type="checkbox" checked aria-label="Lock the door at night" /><span></span></label></div>
+              </article>
+              <article class="automation-card automation-row" data-automation-state="active" data-icon="droplet" data-when-type="device" data-when-time="" data-when-device="水浸传感器" data-when-state="Water detected" data-condition-type="none" data-condition-device="" data-condition-state="" data-then-type="device" data-then-device="水阀" data-then-action="Turn off">
+                <div class="automation-card-top"><div class="automation-symbol blue"><i data-lucide="droplet"></i></div><div><h3>Close the valve on a leak</h3></div></div>
+                <div class="rule-flow"><span class="flow-label">WHEN</span><span class="rule-token">Water detected</span><span class="flow-arrow">→</span><span class="rule-token">水浸传感器</span><span class="flow-label">THEN</span><span class="rule-token action">Turn off 水阀</span></div>
+                <div class="automation-card-actions"><label class="switch"><input type="checkbox" checked aria-label="Close the valve on a leak" /><span></span></label></div>
+              </article>
+              <article class="automation-card automation-row" data-automation-state="paused" data-icon="bell" data-when-type="device" data-when-time="" data-when-device="震动传感器" data-when-state="Impact detected" data-condition-type="none" data-condition-device="" data-condition-state="" data-then-type="alert" data-then-device="" data-then-action="">
+                <div class="automation-card-top"><div class="automation-symbol orange"><i data-lucide="bell"></i></div><div><h3>Record an impact</h3></div></div>
+                <div class="rule-flow"><span class="flow-label">WHEN</span><span class="rule-token">Impact detected</span><span class="flow-arrow">→</span><span class="rule-token">震动传感器</span><span class="flow-label">THEN</span><span class="rule-token action">Record alert</span></div>
+                <div class="automation-card-actions"><label class="switch"><input type="checkbox" aria-label="Record an impact" /><span></span></label></div>
+              </article>
+              </div>
+              <aside class="automation-side panel">
+                <div class="panel-heading"><div><h2>Run history</h2></div></div>
+                <div class="history-list">
+                  <div><span class="history-dot success"></span><div><strong>Lock the door at night</strong><small>Locked Bolt Z-wave FP · example</small></div><time>22:30</time></div>
+                  <div><span class="history-dot warn"></span><div><strong>Record an impact</strong><small>Skipped · rule paused</small></div><time>—</time></div>
+                  <div><span class="history-dot success"></span><div><strong>Close the valve on a leak</strong><small>No leak reported · example</small></div><time>—</time></div>
+                </div>
+                <button class="button button-secondary button-block" type="button">View full history</button>
+              </aside>
+            </div>
             <button class="button automation-create" type="button" data-action="Create automation">＋ Create automation</button>
+            </div>
           </section>
 
           <section class="view" id="view-live">
@@ -269,6 +302,68 @@
       <button class="nav-item mobile-more" id="mobileMore" type="button"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#nav-more"/></svg></span><span>More</span></button>
     </nav>
 
+
+    <div class="modal-backdrop" id="automationEditor" hidden>
+      <div class="automation-window" role="dialog" aria-modal="true" aria-labelledby="automationEditorHeading">
+        <button class="modal-close" type="button" data-close-modal aria-label="Close">×</button>
+        <div class="automation-window-heading">
+          <button class="automation-icon-trigger" id="automationIconTrigger" type="button" aria-label="Choose icon" aria-expanded="false"><i data-lucide="moon" id="automationIconPreview"></i></button>
+          <input id="automationEditorName" type="text" aria-label="Name" />
+          <button class="automation-editor-delete" id="automationEditorDelete" type="button">Delete</button>
+        </div>
+        <div class="automation-icon-picker" id="automationIconPicker" hidden></div>
+        <section class="automation-window-section">
+          <h3>When</h3>
+          <div class="automation-choice" id="automationWhenType">
+            <button type="button" data-value="time">Time</button>
+            <button type="button" data-value="device">Device state</button>
+          </div>
+          <div class="automation-window-fields" data-when-panel="time">
+            <label>Time<input id="automationWhenTime" type="time" /></label>
+          </div>
+          <div class="automation-window-fields" data-when-panel="device" hidden>
+            <label>Device<select id="automationWhenDevice"></select></label>
+            <label>State<select id="automationWhenState"></select></label>
+          </div>
+        </section>
+        <section class="automation-window-section">
+          <h3>Condition</h3>
+          <div class="automation-choice" id="automationConditionType">
+            <button type="button" data-value="none">None</button>
+            <button type="button" data-value="device">Device state</button>
+          </div>
+          <div class="automation-window-fields" data-condition-panel="device" hidden>
+            <label>Device<select id="automationConditionDevice"></select></label>
+            <label>State<select id="automationConditionState"></select></label>
+          </div>
+        </section>
+        <section class="automation-window-section">
+          <h3>Then</h3>
+          <div class="automation-choice" id="automationThenType">
+            <button type="button" data-value="device">Control a device</button>
+            <button type="button" data-value="alert">Record an alert</button>
+          </div>
+          <div class="automation-window-fields" data-then-panel="device">
+            <label>Device<select id="automationThenDevice"></select></label>
+            <label>Action<select id="automationThenAction"></select></label>
+          </div>
+        </section>
+        <div class="automation-editor-actions">
+          <button class="button button-secondary" type="button" data-close-modal>Cancel</button>
+          <button class="button button-primary" id="automationEditorSave" type="button">Save</button>
+        </div>
+      </div>
+    </div>
+    <div class="modal-backdrop" id="automationDelete" hidden>
+      <div class="automation-editor" role="dialog" aria-modal="true" aria-labelledby="automationDeleteTitle">
+        <h2 id="automationDeleteTitle">Delete automation</h2>
+        <p id="automationDeleteText"></p>
+        <div class="automation-editor-actions">
+          <button class="button button-secondary" type="button" data-close-modal>Cancel</button>
+          <button class="button automation-delete-confirm" id="automationDeleteConfirm" type="button">Delete</button>
+        </div>
+      </div>
+    </div>
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
     <div class="modal-backdrop" id="riskEventModal" hidden>
       <div class="risk-event-modal" role="dialog" aria-modal="true" aria-labelledby="riskEventModalTitle" aria-describedby="riskEventModalSummary">
@@ -363,7 +458,7 @@
       <div class="device-wizard-header"><div><h2 id="wizardTitle">Add a device</h2></div></div>
       <div class="wizard-step active" data-wizard-step="1">
         <div class="protocol-choice-grid">
-          <button class="protocol-choice" type="button" data-add-protocol="Matter"><span class="protocol-mark matter"><img src="/assets/matter-logo.png?v=20261211" alt="" /></span><span><strong>Matter device</strong><small>Thread, Wi-Fi or Ethernet device</small></span><b>Scan QR or enter setup code</b></button>
+          <button class="protocol-choice" type="button" data-add-protocol="Matter"><span class="protocol-mark matter"><img src="/assets/matter-logo.png?v=20261211" alt="" /></span><span><strong>Matter device</strong><small>Thread, Wi-Fi or Ethernet device</small></span><b>Enter setup code or QR payload</b></button>
           <button class="protocol-choice" type="button" data-add-protocol="Z-Wave"><span class="protocol-mark zwave"><img src="/assets/zwave-logo.png?v=20261211" alt="" /></span><span><strong>Z-Wave device</strong><small>Z-Wave Plus or Long Range device</small></span><b>Use SmartStart or start inclusion</b></button>
         </div>
       </div>
@@ -376,8 +471,8 @@
     <script src="/vendor/hls.min.js"></script>
     <script src="/vendor/lucide.min.js?v=20261216-plain-cards"></script>
     <script src="/js/device-catalog.js?v=20261216-no-demo"></script>
-    <script src="/js/app.js?v=20261217-logo-home"></script>
-    <script src="/js/station-live.js?v=20261217-logo-home"></script>
+    <script src="/js/app.js?v=20261217-matter-code"></script>
+    <script src="/js/station-live.js?v=20261220-activity-clock"></script>
     <script src="/js/dashboard.js?v=20261214-weather-fx2"></script>
   </body>
 </html>

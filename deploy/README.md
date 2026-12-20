@@ -24,6 +24,23 @@ This directory contains the deployment assets used on the RK3588 POC.
 - Matter.js controller: `matter-js.service`, WebSocket bound to loopback `5580`.
 - Z-Wave JS UI: Docker Compose service on ports `8091` and `3000`.
 
+## Home Assistant ONVIF camera dependencies
+
+The RK3568 image builders bundle the ONVIF Python runtime and ARM64 `ffmpeg`
+offline, then firstboot restores them before Home Assistant starts. For an
+older live Station image that predates the bundle, run this from the checked-
+out Station source as root before starting Home Assistant:
+
+```bash
+./deploy/install-homeassistant-onvif-deps.sh
+```
+
+The fallback installer installs the pinned versions from
+`deploy/homeassistant-onvif-requirements.txt` into the Home Assistant virtual
+environment and installs the system `ffmpeg` package when it is missing. It is
+safe to run again after an image update. The Home Assistant configuration still
+needs the top-level `stream:` integration enabled for HLS camera playback.
+
 Z-Wave device inclusion requires a USB Z-Wave controller. The POC service is
 ready without one, but commissioning is blocked until an adapter appears at
 `/dev/ttyACM*` or `/dev/ttyUSB*`.
@@ -54,4 +71,3 @@ nodes whose application controls are unavailable until the original S2 key is
 restored. A responding node can be identified from its generic device class,
 but Station will not expose write controls before the secure command classes
 can actually be read.
-

@@ -29,9 +29,9 @@
         <nav class="side-nav" aria-label="Station navigation">
           <p class="nav-label">WORKSPACE</p>
           <button class="nav-item active" data-view="overview"><span class="nav-icon">⌂</span><span>Home</span></button>
-          <button class="nav-item" data-view="activity"><span class="nav-icon">◴</span><span>Activity</span><b class="alert-count">7</b></button>
-          <button class="nav-item" data-view="devices"><span class="nav-icon">◈</span><span>Devices</span><b>24</b></button>
-          <button class="nav-item" data-view="automations"><span class="nav-icon">⌘</span><span>Automations</span><b>5</b></button>
+          <button class="nav-item" data-view="activity"><span class="nav-icon">◴</span><span>Activity</span></button>
+          <button class="nav-item" data-view="devices"><span class="nav-icon">◈</span><span>Devices</span></button>
+          <button class="nav-item" data-view="automations"><span class="nav-icon">⌘</span><span>Automations</span></button>
           <p class="nav-label nav-label-spaced">MEDIA</p>
           <button class="nav-item" data-view="live"><span class="nav-icon">◉</span><span>Live view</span><b class="live-badge">LIVE</b></button>
           <button class="nav-item" data-view="playback"><span class="nav-icon">◷</span><span>Playback</span></button>
@@ -62,9 +62,9 @@
           </div>
           <nav class="primary-nav" aria-label="Primary navigation">
             <button class="nav-item active" data-view="overview"><span class="nav-icon">⌂</span><span>Home</span></button>
-            <button class="nav-item" data-view="activity"><span class="nav-icon">◴</span><span>Activity</span><b class="alert-count">7</b></button>
-            <button class="nav-item" data-view="devices"><span class="nav-icon">◈</span><span>Devices</span><b>24</b></button>
-            <button class="nav-item" data-view="automations"><span class="nav-icon">⌘</span><span>Automations</span><b>5</b></button>
+            <button class="nav-item" data-view="activity"><span class="nav-icon">◴</span><span>Activity</span></button>
+            <button class="nav-item" data-view="devices"><span class="nav-icon">◈</span><span>Devices</span></button>
+            <button class="nav-item" data-view="automations"><span class="nav-icon">⌘</span><span>Automations</span></button>
             <button class="nav-item" data-view="live"><span class="nav-icon">◉</span><span>Cameras</span></button>
           </nav>
           <div class="topbar-actions">
@@ -212,13 +212,7 @@
           </section>
 
           <section class="view" id="view-automations">
-            <div class="page-heading heading-with-action"><div><p class="eyebrow">LOCAL LOGIC</p><h1>Automations</h1></div><div class="heading-actions"><button class="button button-secondary" data-action="Import automation">⇩ Import</button><button class="button button-primary" data-action="Create automation">＋ Create automation</button></div></div>
-            <div class="automation-banner"><div class="banner-icon">⌘</div><div><strong>Local-first execution</strong></div><span class="banner-status"><i></i> Healthy</span></div>
-            <div class="automation-layout"><div class="automation-list"><div class="section-row compact"><div><h2 class="section-title">Your automations <span class="count-badge">5</span></h2></div><div class="segmented"><button class="selected">All</button><button>Active</button><button>Paused</button></div></div>
-              <article class="automation-card"><div class="automation-card-top"><div class="automation-symbol purple">☾</div><div><h3>Night security</h3></div><label class="switch"><input type="checkbox" checked /><span></span></label></div><div class="rule-flow"><span class="flow-label">WHEN</span><span class="rule-token">22:30</span><span class="flow-arrow">→</span><span class="rule-token">Everyone home</span><span class="flow-label">THEN</span><span class="rule-token action">Lock 2 doors</span><span class="rule-token action">Arm perimeter</span></div><div class="automation-meta"><span>Last ran 2 min ago</span><span>Runs on Station</span><button class="text-button">Edit</button></div></article>
-              <article class="automation-card"><div class="automation-card-top"><div class="automation-symbol blue">☼</div><div><h3>Morning comfort</h3></div><label class="switch"><input type="checkbox" checked /><span></span></label></div><div class="rule-flow"><span class="flow-label">WHEN</span><span class="rule-token">07:00</span><span class="flow-arrow">→</span><span class="rule-token">Weekdays</span><span class="flow-label">THEN</span><span class="rule-token action">Heat pump 22°C</span><span class="rule-token action">Open shades</span></div><div class="automation-meta"><span>Last ran yesterday</span><span>Runs on Station</span><button class="text-button">Edit</button></div></article>
-              <article class="automation-card"><div class="automation-card-top"><div class="automation-symbol orange">◉</div><div><h3>Garden watering</h3></div><label class="switch"><input type="checkbox" /><span></span></label></div><div class="rule-flow"><span class="flow-label">WHEN</span><span class="rule-token">06:30</span><span class="flow-arrow">→</span><span class="rule-token">Tomorrow</span><span class="flow-label">THEN</span><span class="rule-token action">Open valve 12m</span></div><div class="automation-meta"><span>Paused by owner</span><span>Runs on Station</span><button class="text-button">Edit</button></div></article>
-            </div><aside class="automation-side panel"><div class="panel-heading"><div><h2>Run history</h2></div></div><div class="history-list"><div><span class="history-dot success"></span><div><strong>Night security</strong><small>Locked 2 doors · completed</small></div><time>12:41</time></div><div><span class="history-dot success"></span><div><strong>Washer finished</strong><small>Notification sent · completed</small></div><time>12:22</time></div><div><span class="history-dot warn"></span><div><strong>Garden watering</strong><small>Skipped · rule paused</small></div><time>06:30</time></div></div><button class="button button-secondary button-block" data-action="View run history">View full history</button></aside></div>
+            <button class="button automation-create" type="button" data-action="Create automation">＋ Create automation</button>
           </section>
 
           <section class="view" id="view-live">
@@ -248,8 +242,8 @@
 
     <nav class="mobile-dock" aria-label="Mobile navigation">
       <button class="nav-item active" data-view="overview"><span class="nav-icon">⌂</span><span>Home</span></button>
-      <button class="nav-item" data-view="activity"><span class="nav-icon">◴</span><span>Activity</span><b class="alert-count">7</b></button>
-      <button class="nav-item" data-view="devices"><span class="nav-icon">◈</span><span>Devices</span><b>24</b></button>
+      <button class="nav-item" data-view="activity"><span class="nav-icon">◴</span><span>Activity</span></button>
+      <button class="nav-item" data-view="devices"><span class="nav-icon">◈</span><span>Devices</span></button>
       <button class="nav-item" data-view="live"><span class="nav-icon">◉</span><span>Cameras</span></button>
       <button class="nav-item mobile-more" id="mobileMore" type="button"><span class="nav-icon">⋯</span><span>More</span></button>
     </nav>
@@ -362,6 +356,6 @@
     <script src="/vendor/hls.min.js"></script>
     <script src="/vendor/lucide.min.js?v=20261216-plain-cards"></script>
     <script src="/js/app.js?v=20261216-room-count"></script>
-    <script src="/js/station-live.js?v=20261216-room-count-fix"></script>
+    <script src="/js/station-live.js?v=20261217-automation-clear"></script>
   </body>
 </html>

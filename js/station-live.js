@@ -172,9 +172,9 @@
         minutesAgo,
         severity: level === "high" ? "critical" : level === "low" ? "warning" : "ok",
         severityLabel: level === "none" ? "正常" : level === "high" ? "高风险" : "需关注",
-        type: "Sensors",
+        type: "Cameras",
         icon: "◉",
-        time: Number.isNaN(created.getTime()) ? "" : created.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" }),
+        time: Number.isNaN(created.getTime()) ? "" : created.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
         age: minutesAgo === 0 ? "刚刚" : `${minutesAgo} 分钟前`,
         source: "Station VLM",
         deviceName: event.camera,
@@ -241,9 +241,9 @@
         minutesAgo: 0,
         severity: "critical",
         severityLabel: "Camera",
-        type: "Sensors",
+        type: "Cameras",
         icon: "◉",
-        time: new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }),
+        time: new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
         age: "Just now",
         source: "ONVIF",
         deviceName: "ONVIF cameras",
@@ -544,6 +544,234 @@
   }
 
 
+
+  const AUTOMATION_ICONS = ["moon", "sun", "clock", "lock", "droplet", "bell", "shield", "thermometer", "wind", "house", "siren", "waves"];
+  const AUTOMATION_WHEN_DEVICES = {
+    "Bolt Z-wave FP": ["Unlocked", "Locked"],
+    "震动传感器": ["Impact detected", "Clear"],
+    "水浸传感器": ["Water detected", "Dry"],
+    "温度传感器": ["Above setpoint", "Below setpoint"],
+  };
+  const AUTOMATION_THEN_DEVICES = {
+    "Bolt Z-wave FP": ["Lock", "Unlock"],
+    "水阀": ["Turn off", "Turn on"],
+    "空调面板": ["Turn off", "Set heat", "Set cool"],
+  };
+
+  function paintAutomationIcon(host, name) {
+    if (!host) return;
+    host.innerHTML = `<i data-lucide="${name}"></i>`;
+    window.lucide?.createIcons({ icons: window.lucide.icons, attrs: { width: "16", height: "16", "stroke-width": "1.75" } });
+  }
+
+  function fillAutomationSelect(select, values, selected) {
+    select.innerHTML = values.map((value) => `<option value="${value}">${value}</option>`).join("");
+    if (values.includes(selected)) select.value = selected;
+  }
+
+  function automationSummary(data) {
+    const when = data.whenType === "time" ? data.whenTime : data.whenState;
+    const middle = data.conditionType === "device" ? data.conditionState : data.whenDevice || "Any";
+    const action = data.thenType === "alert" ? "Record alert" : `${data.thenAction} ${data.thenDevice}`.trim();
+    return [when, middle, action];
+  }
+
+  function bindAutomationExamples() {
+    const root = document.getElementById("view-automations");
+    const editor = document.getElementById("automationEditor");
+    if (!root || !editor || root.dataset.examplesBound === "true") return;
+    root.dataset.examplesBound = "true";
+    let editingRow = null;
+    let deletingRow = null;
+    let selectedIcon = "moon";
+    const picker = document.getElementById("automationIconPicker");
+    picker.innerHTML = AUTOMATION_ICONS.map((name) => `<button type="button" data-icon-choice="${name}" aria-label="${name}"><i data-lucide="${name}"></i></button>`).join("");
+    window.lucide?.createIcons({ icons: window.lucide.icons, attrs: { width: "16", height: "16", "stroke-width": "1.75" } });
+    const applyFilter = (state) => {
+      root.querySelectorAll(".automation-row").forEach((row) => {
+        row.hidden = state !== "all" && row.dataset.automationState !== state;
+      });
+    };
+    const rowName = (row) => row.querySelector("h3")?.textContent?.trim() || "Automation";
+    const readRow = (row) => ({
+      icon: row.dataset.icon || "moon",
+      whenType: row.dataset.whenType || "time",
+      whenTime: row.dataset.whenTime || "22:30",
+      whenDevice: row.dataset.whenDevice || "Bolt Z-wave FP",
+      whenState: row.dataset.whenState || "",
+      conditionType: row.dataset.conditionType || "none",
+      conditionDevice: row.dataset.conditionDevice || "Bolt Z-wave FP",
+      conditionState: row.dataset.conditionState || "",
+      thenType: row.dataset.thenType || "device",
+      thenDevice: row.dataset.thenDevice || "Bolt Z-wave FP",
+      thenAction: row.dataset.thenAction || "",
+    });
+    const selectChoice = (group, value) => {
+      group.querySelectorAll("button").forEach((button) => button.classList.toggle("selected", button.dataset.value === value));
+    };
+    const syncWhenDevice = (device, state) => {
+      fillAutomationSelect(document.getElementById("automationWhenDevice"), Object.keys(AUTOMATION_WHEN_DEVICES), device);
+      const states = AUTOMATION_WHEN_DEVICES[document.getElementById("automationWhenDevice").value] || [];
+      fillAutomationSelect(document.getElementById("automationWhenState"), states, state);
+    };
+    const syncConditionDevice = (device, state) => {
+      fillAutomationSelect(document.getElementById("automationConditionDevice"), Object.keys(AUTOMATION_WHEN_DEVICES), device);
+      const states = AUTOMATION_WHEN_DEVICES[document.getElementById("automationConditionDevice").value] || [];
+      fillAutomationSelect(document.getElementById("automationConditionState"), states, state);
+    };
+    const syncThenDevice = (device, action) => {
+      fillAutomationSelect(document.getElementById("automationThenDevice"), Object.keys(AUTOMATION_THEN_DEVICES), device);
+      const actions = AUTOMATION_THEN_DEVICES[document.getElementById("automationThenDevice").value] || [];
+      fillAutomationSelect(document.getElementById("automationThenAction"), actions, action);
+    };
+    const showPanels = () => {
+      const whenType = document.querySelector("#automationWhenType .selected")?.dataset.value || "time";
+      const conditionType = document.querySelector("#automationConditionType .selected")?.dataset.value || "none";
+      const thenType = document.querySelector("#automationThenType .selected")?.dataset.value || "device";
+      editor.querySelectorAll("[data-when-panel]").forEach((panel) => { panel.hidden = panel.dataset.whenPanel !== whenType; });
+      editor.querySelector("[data-condition-panel]").hidden = conditionType !== "device";
+      editor.querySelector("[data-then-panel]").hidden = thenType !== "device";
+    };
+    const chooseIcon = (name) => {
+      selectedIcon = name;
+      paintAutomationIcon(document.getElementById("automationIconTrigger"), name);
+      picker.querySelectorAll("button").forEach((button) => button.classList.toggle("selected", button.dataset.iconChoice === name));
+    };
+    const openEditor = (row) => {
+      editingRow = row;
+      const data = readRow(row);
+      document.getElementById("automationEditorName").value = rowName(row);
+      chooseIcon(data.icon);
+      picker.hidden = true;
+      document.getElementById("automationIconTrigger").setAttribute("aria-expanded", "false");
+      selectChoice(document.getElementById("automationWhenType"), data.whenType);
+      selectChoice(document.getElementById("automationConditionType"), data.conditionType);
+      selectChoice(document.getElementById("automationThenType"), data.thenType);
+      document.getElementById("automationWhenTime").value = data.whenTime || "22:30";
+      syncWhenDevice(data.whenDevice, data.whenState);
+      syncConditionDevice(data.conditionDevice, data.conditionState);
+      syncThenDevice(data.thenDevice, data.thenAction);
+      showPanels();
+      openModal("#automationEditor");
+    };
+    root.querySelectorAll(".automation-symbol").forEach((symbol) => paintAutomationIcon(symbol, symbol.closest(".automation-row")?.dataset.icon || "moon"));
+    root.querySelectorAll("[data-automation-filter]").forEach((button) => {
+      button.addEventListener("click", () => {
+        root.querySelectorAll("[data-automation-filter]").forEach((item) => item.classList.toggle("selected", item === button));
+        applyFilter(button.dataset.automationFilter);
+      });
+    });
+    root.querySelectorAll(".automation-row .switch").forEach((control) => {
+      control.addEventListener("click", (event) => event.stopPropagation());
+    });
+    root.querySelectorAll(".automation-row .switch input").forEach((input) => {
+      input.addEventListener("change", () => {
+        const row = input.closest(".automation-row");
+        if (!row) return;
+        row.dataset.automationState = input.checked ? "active" : "paused";
+        applyFilter(document.querySelector("#view-automations [data-automation-filter].selected")?.dataset.automationFilter || "all");
+      });
+    });
+    root.querySelectorAll(".automation-row").forEach((row) => row.addEventListener("click", () => openEditor(row)));
+    editor.querySelectorAll(".automation-choice").forEach((group) => {
+      group.addEventListener("click", (event) => {
+        const button = event.target.closest("button");
+        if (!button) return;
+        selectChoice(group, button.dataset.value);
+        showPanels();
+      });
+    });
+    document.getElementById("automationWhenDevice").addEventListener("change", () => syncWhenDevice(document.getElementById("automationWhenDevice").value, ""));
+    document.getElementById("automationConditionDevice").addEventListener("change", () => syncConditionDevice(document.getElementById("automationConditionDevice").value, ""));
+    document.getElementById("automationThenDevice").addEventListener("change", () => syncThenDevice(document.getElementById("automationThenDevice").value, ""));
+    document.getElementById("automationIconTrigger").addEventListener("click", () => {
+      picker.hidden = !picker.hidden;
+      document.getElementById("automationIconTrigger").setAttribute("aria-expanded", String(!picker.hidden));
+    });
+    picker.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-icon-choice]");
+      if (!button) return;
+      chooseIcon(button.dataset.iconChoice);
+      picker.hidden = true;
+      document.getElementById("automationIconTrigger").setAttribute("aria-expanded", "false");
+    });
+    document.getElementById("automationEditorDelete").addEventListener("click", () => {
+      if (!editingRow) return;
+      deletingRow = editingRow;
+      document.getElementById("automationDeleteText").textContent = `Delete “${rowName(editingRow)}”? This only removes the example from this page.`;
+      openModal("#automationDelete");
+    });
+    document.getElementById("automationEditorSave").addEventListener("click", () => {
+      if (!editingRow) return;
+      const data = {
+        icon: selectedIcon,
+        whenType: document.querySelector("#automationWhenType .selected").dataset.value,
+        whenTime: document.getElementById("automationWhenTime").value,
+        whenDevice: document.getElementById("automationWhenDevice").value,
+        whenState: document.getElementById("automationWhenState").value,
+        conditionType: document.querySelector("#automationConditionType .selected").dataset.value,
+        conditionDevice: document.getElementById("automationConditionDevice").value,
+        conditionState: document.getElementById("automationConditionState").value,
+        thenType: document.querySelector("#automationThenType .selected").dataset.value,
+        thenDevice: document.getElementById("automationThenDevice").value,
+        thenAction: document.getElementById("automationThenAction").value,
+      };
+      if (data.whenType === "time" && !data.whenTime) return;
+      const name = document.getElementById("automationEditorName").value.trim();
+      if (!name) return;
+      const previous = rowName(editingRow);
+      editingRow.dataset.icon = data.icon;
+      editingRow.dataset.whenType = data.whenType;
+      editingRow.dataset.whenTime = data.whenTime;
+      editingRow.dataset.whenDevice = data.whenType === "device" ? data.whenDevice : "";
+      editingRow.dataset.whenState = data.whenType === "device" ? data.whenState : "";
+      editingRow.dataset.conditionType = data.conditionType;
+      editingRow.dataset.conditionDevice = data.conditionType === "device" ? data.conditionDevice : "";
+      editingRow.dataset.conditionState = data.conditionType === "device" ? data.conditionState : "";
+      editingRow.dataset.thenType = data.thenType;
+      editingRow.dataset.thenDevice = data.thenType === "device" ? data.thenDevice : "";
+      editingRow.dataset.thenAction = data.thenType === "device" ? data.thenAction : "";
+      editingRow.querySelector("h3").textContent = name;
+      const input = editingRow.querySelector(".switch input");
+      if (input) input.setAttribute("aria-label", name);
+      const [when, middle, action] = automationSummary({
+        ...data,
+        whenDevice: editingRow.dataset.whenDevice,
+        whenState: editingRow.dataset.whenState,
+        conditionState: editingRow.dataset.conditionState,
+        thenDevice: editingRow.dataset.thenDevice,
+        thenAction: editingRow.dataset.thenAction,
+      });
+      const tokens = editingRow.querySelectorAll(".rule-token");
+      [when, middle, action].forEach((value, index) => { if (tokens[index]) tokens[index].textContent = value; });
+      paintAutomationIcon(editingRow.querySelector(".automation-symbol"), data.icon);
+      root.querySelectorAll(".history-list strong").forEach((item) => {
+        if (item.textContent.trim() === previous) item.textContent = name;
+      });
+      closeModal(editor);
+      editingRow = null;
+    });
+    document.getElementById("automationDeleteConfirm")?.addEventListener("click", () => {
+      if (!deletingRow) return;
+      const name = rowName(deletingRow);
+      deletingRow.remove();
+      root.querySelectorAll(".history-list > div").forEach((item) => {
+        if (item.querySelector("strong")?.textContent.trim() === name) item.remove();
+      });
+      const list = root.querySelector(".automation-list");
+      if (list && !list.querySelector(".automation-row") && !list.querySelector(".automation-empty")) {
+        const empty = document.createElement("p");
+        empty.className = "automation-empty";
+        empty.textContent = "No automations";
+        list.append(empty);
+      }
+      closeModal(document.getElementById("automationDelete"));
+      closeModal(editor);
+      deletingRow = null;
+      editingRow = null;
+    });
+  }
+
   function bindAccountMenu() {
     const root = document.querySelector(".account-menu");
     const button = document.getElementById("userMenu");
@@ -712,30 +940,19 @@
     if (grid.dataset.signature === signature) return;
     grid.dataset.signature = signature;
     const catalogMarkup = window.stationCatalogMarkup?.() || "";
-    grid.innerHTML = summary.devices.map((device) => {
+    const renderDeviceCard = (device) => {
       if (device.kind === "camera") {
         return `
-          <article class="device-card poc-camera-card" data-device-id="${escapeHtml(device.id)}" data-area="${escapeHtml(device.area)}" data-protocol="ONVIF" data-search="${escapeHtml(`${device.name} ${device.protocol} ${device.area}`.toLowerCase())}">
+          <article class="device-card poc-camera-card" data-device-id="${escapeHtml(device.id)}" data-live-camera="${escapeHtml(device.primary_entity_id)}" data-area="${escapeHtml(device.area)}" data-protocol="${escapeHtml(device.protocol)}" data-search="${escapeHtml(`${device.name} ${device.protocol} ${device.area}`.toLowerCase())}">
             <img class="live-camera-thumb" src="${escapeHtml(device.snapshot_url)}?t=${Date.now()}" alt="${escapeHtml(device.name)} snapshot" data-live-snapshot="${escapeHtml(device.primary_entity_id)}" />
             <div class="device-card-top list-only"><div class="device-thumb camera-list-thumb" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 7.5 10.2 6h3.6L15 7.5h2.2A1.8 1.8 0 0 1 19 9.3v7.4a1.8 1.8 0 0 1-1.8 1.8H6.8A1.8 1.8 0 0 1 5 16.7V9.3A1.8 1.8 0 0 1 6.8 7.5H9Z"/><circle cx="12" cy="12.6" r="2.5"/></svg></div><span class="device-status ${device.online ? "online" : "standby"}"><i></i>${device.online ? "Online" : "Offline"}</span></div>
             <div class="list-only list-camera-name"><img class="list-camera-shot" src="${escapeHtml(device.snapshot_url)}?t=${Date.now()}" alt="" data-live-snapshot="${escapeHtml(device.primary_entity_id)}" /><h3>${escapeHtml(device.name)}</h3></div>
             <p class="list-only">${escapeHtml(device.area)} · Camera</p>
-            <strong class="list-only list-camera-resolution">1080P</strong>
+             <strong class="list-only list-camera-resolution">${escapeHtml(device.resolution || device.transport || "Stream")}</strong>
             <div class="list-only list-camera-live"><button class="mini-button" data-camera-live type="button">Live</button></div>
             <div class="device-card-actions list-only list-camera-action"><button class="control-panel-button" data-live-camera="${escapeHtml(device.primary_entity_id)}" type="button">Control panel</button></div>
-            <div class="camera-surface-top">
-              <span class="camera-context-chip"><b>◉</b> Camera</span>
-              <span class="device-status ${device.online ? "online" : "standby"}"><i></i>${device.online ? "Live" : "Offline"}</span>
-              <button class="kebab" type="button" aria-label="Camera options">⋯</button>
-            </div>
-            <div class="camera-surface-identity">
-              <span>${escapeHtml(device.area)}</span>
-              <h3>${escapeHtml(device.name)}</h3>
-              <p>${escapeHtml(device.profile)} · ${escapeHtml(device.transport)}</p>
-            </div>
             <div class="camera-surface-footer">
-              <button class="camera-area-button area-change" data-area-device="${escapeHtml(device.id)}" type="button">Room · ${escapeHtml(device.area)}</button>
-              <div class="device-card-actions"><button class="mini-button" data-view-target="live" type="button">Live</button><button class="control-panel-button" data-live-camera="${escapeHtml(device.primary_entity_id)}" type="button">Open</button></div>
+              <span class="device-status ${device.online ? "online" : "standby"}"><i></i>${device.online ? "Live" : "Offline"}</span>
             </div>
           </article>`;
       }
@@ -754,7 +971,10 @@
           <div class="device-card-top"><span class="device-icon" aria-hidden="true"><i data-lucide="${deviceLucideIcon(device)}"></i></span><div class="device-card-identity"><h3>${escapeHtml(device.name)}</h3><p class="device-meta">${escapeHtml(lockDeviceType(device.device_class) || "Z-Wave")} · Node ${escapeHtml(String(device.node_id))}</p></div>${battery}</div>
           ${action}
         </article>`;
-    }).join("") + catalogMarkup;
+    };
+    const deviceMarkup = summary.devices.filter((device) => device.kind !== "camera").map(renderDeviceCard).join("");
+    const cameraMarkup = summary.devices.filter((device) => device.kind === "camera").map(renderDeviceCard).join("");
+    grid.innerHTML = deviceMarkup + catalogMarkup + (cameraMarkup ? `<div class="device-camera-row">${cameraMarkup}</div>` : "");
     const catalog = window.stationDeviceCatalog || [];
     window.filterStationDevices?.();
     window.lucide?.createIcons({
@@ -939,12 +1159,13 @@
       const level = event.risk_level || "none";
       return {
         created_at: event.created_at,
-        type: "Sensors",
-        badge: "sensors",
-        label: "VLM",
+        type: "Cameras",
+        badge: "vlm",
+        label: "Camera",
         risk: level === "high" || level === "low",
         severity: level,
         source: event.camera || "Camera",
+        id: event.id,
         title: event.behavior || "Analyzed",
         detail: `${event.people ?? 0} people · ${event.risk_reason || level}`,
         search: [event.camera, event.behavior, event.risk_reason, level].filter(Boolean).join(" "),
@@ -971,13 +1192,13 @@
         lastDay = day || lastDay;
         return `${heading}
           <article class="stream-event ${event.risk ? "risk-event" : ""}" data-event-id="${event.id ?? ""}" data-event-type="${escapeHtml(event.type)}" data-event-severity="${escapeHtml(event.severity || "none")}" data-event-risk="${event.risk ? "true" : "false"}" data-event-search="${escapeHtml(event.search)}">
-            <span class="stream-time">${Number.isNaN(created.getTime()) ? "--:--" : created.toLocaleTimeString("en-US", { hour12: false, hour: "2-digit", minute: "2-digit" })}<small>${activityAgeLabel(created)}</small></span>
+            <span class="stream-time">${Number.isNaN(created.getTime()) ? "--:--" : created.toLocaleTimeString("en-US", { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" })}<small>${activityAgeLabel(created)}</small></span>
             <span class="stream-line"><i class="stream-dot ${level === "high" ? "critical" : level === "low" ? "warning" : "success"}"></i></span>
             <div class="stream-event-body">
               <div class="stream-event-heading"><span class="event-type-badge ${escapeHtml(event.badge)}">${escapeHtml(event.label)}</span><span class="event-source">${escapeHtml(event.source)}</span></div>
               <h3>${escapeHtml(event.title)}</h3>
               ${event.detail ? `<p>${escapeHtml(event.detail)}</p>` : ""}
-              ${event.snapshotUrl ? `<img class="stream-event-shot" src="${escapeHtml(event.snapshotUrl)}" alt="" />` : ""}
+              ${event.snapshotUrl ? `<button type="button" class="stream-event-shot-button" data-activity-shot="${escapeHtml(event.snapshotUrl)}" aria-label="Enlarge camera frame"><img class="stream-event-shot" src="${escapeHtml(event.snapshotUrl)}" alt="Analyzed camera frame" /></button>` : ""}
             </div>
           </article>`;
       }).join("");
@@ -1013,18 +1234,6 @@
       if (typeof applyActivityFilters === "function") applyActivityFilters();
     }
 
-    const automationLayout = document.querySelector("#view-automations .automation-layout");
-    if (automationLayout && !automationLayout.dataset.pocRendered) {
-      automationLayout.dataset.pocRendered = "true";
-      automationLayout.innerHTML = `
-        <section class="panel poc-empty-panel">
-          <span class="poc-empty-icon">⌘</span>
-          <h2>Home Assistant automation engine is ready</h2>
-          <p>No automations exist in the POC yet. Create them in HA Core and their state will appear here through the Station API.</p>
-          <a class="button button-primary" href="http://10.10.10.251:8123/config/automation" target="_blank" rel="noreferrer">Open HA automations</a>
-        </section>`;
-    }
-
     const playback = document.querySelector("#view-playback .playback-layout");
     if (playback && !playback.dataset.pocRendered) {
       playback.dataset.pocRendered = "true";
@@ -1032,7 +1241,7 @@
         <section class="panel poc-empty-panel">
           <span class="poc-empty-icon">◉</span>
           <h2>No playback source configured</h2>
-          <p>The two ONVIF cameras are streaming live. Event recording and retention are part of the next phase.</p>
+          <p>Live streams come from camera entities reported by Home Assistant Core. Event recording and retention are part of the next phase.</p>
           <button class="button button-secondary" data-poc-open-live type="button">Open live view</button>
         </section>`;
       playback.querySelector("[data-poc-open-live]")?.addEventListener("click", () => document.querySelector("[data-view='live']")?.click());
@@ -1065,19 +1274,17 @@
     const modal = controlModal();
     modal.querySelector(".poc-control-panel").innerHTML = `
       <div class="poc-control-head">
-        <div><p class="eyebrow">UNIFIED CAMERA CONTROL</p><h2>${escapeHtml(detail.name)}</h2></div>
         <button class="poc-control-close" type="button" data-poc-close aria-label="Close">×</button>
       </div>
       <div class="poc-video-frame">
         <video muted playsinline autoplay data-control-video></video>
         <img data-control-snapshot src="${escapeHtml(detail.snapshot_url)}?t=${Date.now()}" alt="${escapeHtml(detail.name)} snapshot" hidden />
-        <div class="poc-video-overlay"><span>● LIVE · ONVIF</span><span>${escapeHtml(detail.state)}</span></div>
         <div class="video-stream-fallback" hidden>Live stream connecting · snapshot remains available</div>
       </div>
       <div class="poc-control-facts">
         <div><span>Room</span><strong>${escapeHtml(detail.area)}</strong></div>
-        <div><span>Protocol</span><strong>${escapeHtml(detail.protocol)} / RTSP</strong></div>
-        <div><span>Capabilities</span><strong>${detail.capabilities.length} normalized controls</strong></div>
+         <div><span>Protocol</span><strong>${escapeHtml(detail.protocol)} / ${escapeHtml(detail.transport)}</strong></div>
+         <div><span>Capabilities</span><strong>${detail.capabilities.length} available</strong></div>
       </div>`;
     modal.hidden = false;
     const video = modal.querySelector("[data-control-video]");
@@ -2928,6 +3135,11 @@
         });
       });
     }
+    if (Array.isArray(update.vlm_events) && update.vlm_events.length) {
+      const seen = new Set((state.summary.vlm_events || []).map((item) => item.id));
+      const added = update.vlm_events.filter((item) => !seen.has(item.id));
+      if (added.length) state.summary.vlm_events = [...added, ...(state.summary.vlm_events || [])].slice(0, 100);
+    }
     renderPage(activeView());
     const modal = document.getElementById("deviceControlModal");
     const openId = modal && !modal.hidden ? modal.dataset.lockDevice : "";
@@ -2964,6 +3176,7 @@
       if (payload.station) summary.station = payload.station;
     } else if (view === "activity") {
       summary.activity_events = payload.activity_events || [];
+      summary.vlm_events = payload.vlm_events || [];
     } else if (view === "live") {
       summary.cameras = payload.cameras || [];
       summary.connectors = { ...(summary.connectors || {}), ...(payload.connectors || {}) };
@@ -3071,9 +3284,55 @@
     };
   }
 
+  function openActivityShot(url) {
+    let box = document.getElementById("activityShotLightbox");
+    if (!box) {
+      box = document.createElement("div");
+      box.id = "activityShotLightbox";
+      box.className = "activity-shot-lightbox";
+      box.hidden = true;
+      box.innerHTML = `<button type="button" class="activity-shot-close" data-shot-close aria-label="Close">×</button><img alt="" />`;
+      document.body.append(box);
+      box.addEventListener("click", (event) => {
+        if (event.target === box || event.target.closest("[data-shot-close]")) box.hidden = true;
+      });
+    }
+    const image = box.querySelector("img");
+    image.src = url;
+    box.hidden = false;
+  }
+
+  async function refreshOpenActivity() {
+    if (activeView() !== "activity" || !state.summary) return;
+    try {
+      const payload = await api("/api/station/activity");
+      const next = payload.vlm_events || [];
+      const previous = (state.summary.vlm_events || []).map((item) => item.id).join(",");
+      if (previous === next.map((item) => item.id).join(",")) return;
+      state.summary.vlm_events = next;
+      if (Array.isArray(payload.activity_events)) state.summary.activity_events = payload.activity_events;
+      renderPage("activity");
+    } catch (error) {
+      console.error("Activity refresh failed", error);
+    }
+  }
+
   window.addEventListener("DOMContentLoaded", () => {
+    document.addEventListener("click", (event) => {
+      const shot = event.target.closest("[data-activity-shot]");
+      if (!shot) return;
+      event.preventDefault();
+      openActivityShot(shot.getAttribute("data-activity-shot"));
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return;
+      const box = document.getElementById("activityShotLightbox");
+      if (box) box.hidden = true;
+    });
+    window.setInterval(refreshOpenActivity, 8000);
     bindNotifications();
     bindAccountMenu();
+    bindAutomationExamples();
     tickClock();
     loadPage(activeView());
     connectLive();

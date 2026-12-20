@@ -225,6 +225,8 @@ class HomeAssistant:
         self._token_lock = threading.Lock()
         self._stream_lock = threading.RLock()
         self._stream_cache: dict[str, tuple[str, float]] = {}
+        self._snapshot_lock = threading.Lock()
+        self._snapshot_cache: dict[str, tuple[float, bytes]] = {}
 
     @property
     def available(self) -> bool:
@@ -301,21 +303,14 @@ class HomeAssistant:
         return json.loads(self.request("/api/config"))
 
     def snapshot(self, entity_id: str) -> bytes:
-        transient_errors = {
-            HTTPStatus.NOT_FOUND,
-            HTTPStatus.INTERNAL_SERVER_ERROR,
-            HTTPStatus.BAD_GATEWAY,
-            HTTPStatus.SERVICE_UNAVAILABLE,
-            HTTPStatus.GATEWAY_TIMEOUT,
-        }
-        for attempt in range(6):
-            try:
-                return self.request(f"/api/camera_proxy/{urllib.parse.quote(entity_id)}")
-            except urllib.error.HTTPError as error:
-                if error.code not in transient_errors or attempt == 5:
-                    raise
-                time.sleep(1.5)
-        raise RuntimeError("Camera snapshot retry loop ended unexpectedly")
+        now = time.monotonic()
+        with self._snapshot_lock:
+            cached = self._snapshot_cache.get(entity_id)
+            if cached and now - cached[0] < 8:
+                return cached[1]
+            image = self.request(f"/api/camera_proxy/{urllib.parse.quote(entity_id)}")
+            self._snapshot_cache[entity_id] = (time.monotonic(), image)
+            return image
 
     def hls_url(self, entity_id: str, *, retry: bool = True) -> str:
         cache_key = entity_id
@@ -362,13 +357,30 @@ class HomeAssistant:
                     raise RuntimeError(
                         f"Home Assistant could not open stream: {result.get('error')}"
                     )
-                upstream = result["result"]["url"]
-                prefix = "/api/hls/"
-                proxied = "/api/station/ha-hls/" + (upstream[len(prefix):] if upstream.startswith(prefix) else upstream)
+                upstream = result["result"].get("url")
+                if not isinstance(upstream, str) or not upstream:
+                    raise RuntimeError("Home Assistant returned no HLS URL")
+                parsed = urllib.parse.urlsplit(upstream)
+                upstream_path = parsed.path or upstream
+                if not upstream_path.startswith("/api/hls/"):
+                    raise RuntimeError("Home Assistant returned an unsupported HLS URL")
+                if parsed.query:
+                    upstream_path += "?" + parsed.query
+                proxied = "/api/station/ha-hls/" + upstream_path[len("/api/hls/"):]
                 self._stream_cache[cache_key] = (proxied, now + 120)
                 return proxied
             finally:
                 ws.close()
+
+    def drop_stream_cache(self, upstream_path: str) -> None:
+        marker = "/api/hls/"
+        token = upstream_path.split(marker, 1)[-1].split("/", 1)[0].split("?", 1)[0]
+        if not token:
+            return
+        with self._stream_lock:
+            stale = [key for key, (url, _expires) in self._stream_cache.items() if token in url]
+            for key in stale:
+                self._stream_cache.pop(key, None)
 
 
 HA = HomeAssistant()
@@ -2940,46 +2952,109 @@ def zwave_network_state() -> dict | None:
             ws.close()
 
 
-def discover_cameras(states: list[dict]) -> list[dict]:
-    profiles: dict[str, list[dict]] = {}
+_CAMERA_PROFILE_RE = re.compile(
+    r"^(?P<name>.*?)(?:\s+|[_-])PROFILE(?:[_ -]?)(?P<number>\d+)$",
+    re.IGNORECASE,
+)
+_SAFE_CAMERA_ATTRIBUTES = (
+    "friendly_name",
+    "brand",
+    "model",
+    "motion_detection_enabled",
+    "video_codec",
+    "frontend_stream_type",
+    "width",
+    "height",
+    "resolution",
+)
+
+
+def _camera_profile(state: dict) -> tuple[str, str, int | None]:
+    entity_id = str(state.get("entity_id") or "camera.camera")
+    attributes = state.get("attributes") if isinstance(state.get("attributes"), dict) else {}
+    friendly = str(attributes.get("friendly_name") or entity_id).strip()
+    match = _CAMERA_PROFILE_RE.match(friendly)
+    if match:
+        number = int(match.group("number"))
+        name = match.group("name").strip(" _-") or entity_id
+        return name, f"PROFILE_{number}", number
+    return friendly, str(attributes.get("profile") or "Default").strip() or "Default", None
+
+
+def _safe_camera_attributes(state: dict) -> dict:
+    attributes = state.get("attributes") if isinstance(state.get("attributes"), dict) else {}
+    safe = {}
+    for key in _SAFE_CAMERA_ATTRIBUTES:
+        value = attributes.get(key)
+        if isinstance(value, (str, int, float, bool)):
+            safe[key] = value
+    return safe
+
+
+def _camera_online(state: dict) -> bool:
+    return str(state.get("state") or "").strip().lower() not in {"", "off", "unknown", "unavailable"}
+
+
+def _camera_resolution(attributes: dict) -> str | None:
+    raw_resolution = attributes.get("resolution")
+    if isinstance(raw_resolution, str) and raw_resolution.strip():
+        return raw_resolution.strip()[:32]
+    width, height = attributes.get("width"), attributes.get("height")
+    if isinstance(width, (int, float)) and isinstance(height, (int, float)) and width > 0 and height > 0:
+        return f"{int(width)}x{int(height)}"
+    return None
+
+
+def _camera_groups(states: list[dict]) -> dict[str, list[dict]]:
+    groups: dict[str, list[dict]] = {}
     for state in states:
-        entity_id = state.get("entity_id", "")
+        if not isinstance(state, dict):
+            continue
+        entity_id = str(state.get("entity_id") or "")
         if not entity_id.startswith("camera."):
             continue
-        friendly = state.get("attributes", {}).get("friendly_name", entity_id)
-        match = re.match(r"^(.*?)\s+PROFILE_\d+$", friendly)
-        if not match:
-            continue
-        profiles.setdefault(match.group(1), []).append(state)
+        name, _profile, number = _camera_profile(state)
+        # ONVIF exposes one entity per media profile. Non-profile HA cameras
+        # remain usable as one camera per entity instead of disappearing.
+        key = f"profile:{name.casefold()}" if number is not None else f"entity:{entity_id}"
+        groups.setdefault(key, []).append(state)
+    return groups
 
-    cameras: list[dict] = []
-    for index, (name, camera_states) in enumerate(sorted(profiles.items()), start=1):
-        camera_states.sort(
-            key=lambda state: state.get("attributes", {}).get("friendly_name", "")
-        )
-        primary = camera_states[0]
-        entity_id = primary["entity_id"]
-        profile = primary.get("attributes", {}).get("friendly_name", "")
-        profile_number = re.search(r"PROFILE_(\d+)$", profile)
-        cameras.append(
-            {
-                "id": f"onvif-{index}",
-                "kind": "camera",
-                "name": name,
-                "area": "Unassigned",
-                "protocol": "ONVIF",
-                "transport": "RTSP/H.264",
-                "primary_entity_id": entity_id,
-                "entity_ids": [item["entity_id"] for item in camera_states],
-                "profile": f"PROFILE_{profile_number.group(1) if profile_number else '1'}",
-                "state": primary.get("state", "unknown"),
-                "online": primary.get("state") not in {"unavailable", "unknown"},
-                "capabilities": ["Live view", "Snapshot", "ONVIF profile"],
-                "snapshot_url": f"/api/station/camera/{urllib.parse.quote(entity_id, safe='')}/snapshot",
-                "control_panel_url": f"/api/station/camera/{urllib.parse.quote(entity_id, safe='')}",
-            }
-        )
-    return cameras
+
+def _camera_record(camera_states: list[dict]) -> dict:
+    def sort_key(state: dict) -> tuple[int, int, str]:
+        _name, _profile, number = _camera_profile(state)
+        return (number is None, number if number is not None else 0, str(state.get("entity_id") or ""))
+
+    ordered = sorted(camera_states, key=sort_key)
+    primary = ordered[0]
+    primary_entity_id = str(primary["entity_id"])
+    name, profile, profile_number = _camera_profile(primary)
+    attributes = primary.get("attributes") if isinstance(primary.get("attributes"), dict) else {}
+    protocol = "ONVIF" if profile_number is not None else "HA camera"
+    transport = str(attributes.get("transport") or "RTSP/H.264").strip()[:32] or "RTSP/H.264"
+    camera_id = f"ha-camera:{primary_entity_id}"
+    return {
+        "id": camera_id,
+        "kind": "camera",
+        "name": name,
+        "area": device_area(camera_id, "Unassigned"),
+        "protocol": protocol,
+        "transport": transport,
+        "primary_entity_id": primary_entity_id,
+        "entity_ids": [str(item["entity_id"]) for item in ordered],
+        "profile": profile,
+        "resolution": _camera_resolution(attributes),
+        "state": primary.get("state", "unknown"),
+        "online": _camera_online(primary),
+        "capabilities": ["Live view", "Snapshot", "ONVIF profile" if profile_number is not None else "HA camera"],
+        "snapshot_url": f"/api/station/camera/{urllib.parse.quote(primary_entity_id, safe='')}/snapshot",
+        "control_panel_url": f"/api/station/camera/{urllib.parse.quote(primary_entity_id, safe='')}",
+    }
+
+
+def discover_cameras(states: list[dict]) -> list[dict]:
+    return [_camera_record(group) for _key, group in sorted(_camera_groups(states).items())]
 
 
 def station_zwave_view(live: bool = False) -> tuple[dict, list[dict]]:
@@ -3071,6 +3146,12 @@ def summary(live: bool = False) -> dict:
             ha_status = "offline"
     cameras = discover_cameras(states)
     onvif_online = sum(1 for camera in cameras if camera["online"])
+    if ha_status != "connected":
+        onvif_status = "offline" if ha_status == "offline" else "waiting"
+    elif not cameras:
+        onvif_status = "waiting"
+    else:
+        onvif_status = "connected" if onvif_online == len(cameras) else "degraded"
     matter_up = tcp_health(MATTER_HOST, MATTER_PORT)
     zwave_ui_up = http_health("http://127.0.0.1:8091")
     zwave_network, zwave_devices = station_zwave_view(live)
@@ -3101,7 +3182,7 @@ def summary(live: bool = False) -> dict:
                 "version": config.get("version"),
             },
             "onvif": {
-                "status": "connected" if onvif_online == len(cameras) else "degraded",
+                "status": onvif_status,
                 "online": onvif_online,
                 "total": len(cameras),
             },
@@ -3170,6 +3251,12 @@ def _ha_view() -> tuple[str, dict, list[dict]]:
 
 def _connectors(ha_status: str, config: dict, cameras: list[dict], zwave_network: dict | None) -> tuple[dict, dict]:
     onvif_online = sum(1 for camera in cameras if camera.get("online"))
+    if ha_status != "connected":
+        onvif_status = "offline" if ha_status == "offline" else "waiting"
+    elif not cameras:
+        onvif_status = "waiting"
+    else:
+        onvif_status = "connected" if onvif_online == len(cameras) else "degraded"
     matter_up = tcp_health(MATTER_HOST, MATTER_PORT)
     zwave_ui_up = http_health("http://127.0.0.1:8091")
     zwave_up = bool(zwave_network and zwave_network.get("server_ready"))
@@ -3188,7 +3275,7 @@ def _connectors(ha_status: str, config: dict, cameras: list[dict], zwave_network
             "version": config.get("version"),
         },
         "onvif": {
-            "status": "connected" if onvif_online == len(cameras) else "degraded",
+            "status": onvif_status,
             "online": onvif_online,
             "total": len(cameras),
         },
@@ -3265,7 +3352,40 @@ def devices_page() -> dict:
 
 def activity_page() -> dict:
     _header, devices = station_zwave_view(False)
-    return {"activity_events": activity_events([summary_device(device) for device in devices])}
+    try:
+        vlm_events = station_store.recent_vlm_events()
+    except OSError:
+        vlm_events = []
+    return {
+        "activity_events": activity_events([summary_device(device) for device in devices]),
+        "vlm_events": vlm_events,
+    }
+
+
+def record_vlm_activity(payload: dict) -> dict:
+    camera = str(payload.get("camera") or "").strip()[:80]
+    entity_id = str(payload.get("entity_id") or "").strip()[:120]
+    behavior = " ".join(str(payload.get("behavior") or "").split())[:500]
+    risk_reason = " ".join(str(payload.get("risk_reason") or "").split())[:500]
+    risk_level = payload.get("risk_level")
+    if risk_level not in ("none", "low", "high"):
+        raise ValueError("risk_level must be none, low, or high")
+    try:
+        people = int(payload.get("people"))
+    except (TypeError, ValueError) as error:
+        raise ValueError("people must be an integer") from error
+    if people < 0 or people > 99:
+        raise ValueError("people must be between 0 and 99")
+    snapshot_name = str(payload.get("snapshot_file") or "")
+    if snapshot_name and (snapshot_name != Path(snapshot_name).name or not snapshot_name.endswith(".jpg")):
+        raise ValueError("snapshot_file must be a JPEG file name")
+    if not camera or not behavior:
+        raise ValueError("camera and behavior are required")
+    recorded = station_store.append_vlm_event(
+        camera, entity_id, behavior, people, risk_level, risk_reason, snapshot_name
+    )
+    LIVE.broadcast({"type": "update", "vlm_events": [recorded]})
+    return recorded
 
 
 def cameras_page() -> dict:
@@ -3283,33 +3403,34 @@ def connectors_page() -> dict:
 
 def camera_detail(entity_id: str) -> dict:
     states = HA.states()
-    state = next((item for item in states if item["entity_id"] == entity_id), None)
-    if state is None:
-        raise KeyError(entity_id)
-    match = re.match(
-        r"^(.*?)\s+PROFILE_\d+$",
-        state.get("attributes", {}).get("friendly_name", entity_id),
+    state = next((item for item in states if item.get("entity_id") == entity_id), None)
+    camera = next(
+        (item for item in discover_cameras(states) if entity_id in item.get("entity_ids", [])),
+        None,
     )
-    return {
-        "id": entity_id,
-        "name": match.group(1) if match else entity_id,
-        "area": "Unassigned",
-        "protocol": "ONVIF",
-        "state": state.get("state"),
+    if state is None or camera is None:
+        raise KeyError(entity_id)
+    encoded_entity = urllib.parse.quote(entity_id, safe="")
+    detail = {
+        **camera,
         "entity_id": entity_id,
-        "attributes": state.get("attributes", {}),
-        "capabilities": ["Live view", "Snapshot", "RTSP/H.264"],
-        "snapshot_url": f"/api/station/camera/{urllib.parse.quote(entity_id, safe='')}/snapshot",
-        "hls_api_url": f"/api/station/camera/{urllib.parse.quote(entity_id, safe='')}/hls",
+        "state": state.get("state", "unknown"),
+        "online": _camera_online(state),
+        "resolution": _camera_resolution(
+            state.get("attributes") if isinstance(state.get("attributes"), dict) else {}
+        ),
+        "attributes": _safe_camera_attributes(state),
+        "capabilities": [*camera.get("capabilities", []), "RTSP/H.264"],
+        "snapshot_url": f"/api/station/camera/{encoded_entity}/snapshot",
+        "hls_api_url": f"/api/station/camera/{encoded_entity}/hls",
         "ha_entities": [
-            item["entity_id"]
+            item.get("entity_id")
             for item in states
-            if re.match(
-                re.escape((match.group(1) if match else entity_id) + " PROFILE_"),
-                item.get("attributes", {}).get("friendly_name", ""),
-            )
+            if item.get("entity_id") in camera.get("entity_ids", [])
         ],
     }
+    detail["control_panel_url"] = f"/api/station/camera/{encoded_entity}"
+    return detail
 
 
 
@@ -3553,6 +3674,130 @@ def live_snapshot_loop() -> None:
         LIVE.broadcast({"type": "update", "devices": changed, "activity": presented})
 
 
+
+def matter_command(command: str, args: dict | None = None, timeout: int = 20):
+    """Send one Matter controller command. Arguments are never logged."""
+    ws = websocket.create_connection(f"ws://{MATTER_HOST}:{MATTER_PORT}/ws", timeout=8)
+    try:
+        ws.settimeout(timeout)
+        ws.send(json.dumps({"message_id": "station", "command": command, "args": args or {}}))
+        while True:
+            message = json.loads(ws.recv())
+            if not isinstance(message, dict) or message.get("message_id") != "station":
+                continue
+            if message.get("error_code"):
+                raise RuntimeError(str(message.get("details") or message["error_code"]))
+            return message.get("result")
+    finally:
+        ws.close()
+
+
+def normalize_matter_code(raw: object) -> str:
+    text = str(raw or "").strip()
+    if text.upper().startswith("MT:"):
+        payload = "".join(text.split())
+        if len(payload) < 10:
+            raise ValueError("Paste the complete Matter QR payload, starting with MT:")
+        return payload
+    digits = re.sub(r"[\s-]", "", text)
+    if not re.fullmatch(r"\d{11}|\d{21}", digits):
+        raise ValueError("Enter an 11-digit setup code, a 21-digit code, or a Matter QR payload")
+    return digits
+
+
+def matter_status() -> dict:
+    info = matter_command("server_info", timeout=12)
+    if not isinstance(info, dict):
+        raise RuntimeError("Matter controller returned no status")
+    bluetooth = bool(info.get("bluetooth_enabled"))
+    thread = bool(info.get("thread_credentials_set"))
+    return {
+        "ready": bluetooth and thread,
+        "bluetooth_enabled": bluetooth,
+        "thread_credentials_set": thread,
+        "wifi_credentials_set": bool(info.get("wifi_credentials_set")),
+    }
+
+
+_MATTER_GUARD = threading.Lock()
+_MATTER_PHASE = "idle"
+_MATTER_WIFI_READY = threading.Event()
+_MATTER_WIFI = None
+
+
+def matter_commission_status() -> dict:
+    with _MATTER_GUARD:
+        return {"phase": _MATTER_PHASE}
+
+
+def matter_begin_wifi_prompt() -> dict:
+    """Block until the add-device page supplies Wi-Fi credentials for this attempt."""
+    global _MATTER_PHASE, _MATTER_WIFI
+    with _MATTER_GUARD:
+        if _MATTER_PHASE != "commissioning":
+            raise RuntimeError("No Matter device is being added")
+        _MATTER_WIFI = None
+        _MATTER_PHASE = "needs_wifi"
+        _MATTER_WIFI_READY.clear()
+    if not _MATTER_WIFI_READY.wait(180):
+        with _MATTER_GUARD:
+            if _MATTER_PHASE == "needs_wifi":
+                _MATTER_PHASE = "commissioning"
+        raise RuntimeError("Wi-Fi credentials were not entered in time")
+    with _MATTER_GUARD:
+        provided = _MATTER_WIFI
+        if _MATTER_PHASE == "needs_wifi":
+            _MATTER_PHASE = "commissioning"
+    if not isinstance(provided, dict):
+        raise RuntimeError("Wi-Fi setup was cancelled")
+    return provided
+
+
+def matter_submit_wifi(payload: dict) -> dict:
+    global _MATTER_WIFI
+    with _MATTER_GUARD:
+        if _MATTER_PHASE != "needs_wifi":
+            raise ValueError("The device is not asking for Wi-Fi")
+        if payload.get("cancel"):
+            _MATTER_WIFI = None
+        else:
+            ssid = str(payload.get("ssid") or "").strip()
+            password = payload.get("password")
+            if not ssid or len(ssid.encode()) > 32:
+                raise ValueError("Enter the Wi-Fi name")
+            if not isinstance(password, str) or len(password) > 63:
+                raise ValueError("Enter the Wi-Fi password")
+            _MATTER_WIFI = {"ssid": ssid, "credentials": password}
+        _MATTER_WIFI_READY.set()
+    return {"accepted": True}
+
+
+def matter_commission(payload: dict) -> dict:
+    global _MATTER_PHASE
+    code = normalize_matter_code(payload.get("code"))
+    with _MATTER_GUARD:
+        if _MATTER_PHASE != "idle":
+            raise RuntimeError("Another Matter device is already being added")
+        _MATTER_PHASE = "commissioning"
+        _MATTER_WIFI_READY.clear()
+    try:
+        try:
+            matter_command("remove_wifi_credentials", {}, timeout=10)
+        except Exception:
+            pass
+        result = matter_command("commission_with_code", {"code": code}, timeout=360)
+    finally:
+        with _MATTER_GUARD:
+            _MATTER_PHASE = "idle"
+            _MATTER_WIFI_READY.set()
+    node = result if isinstance(result, dict) else {}
+    return {
+        "status": "completed",
+        "node_id": node.get("node_id"),
+        "available": node.get("available"),
+    }
+
+
 class Handler(SimpleHTTPRequestHandler):
     server_version = "XthingsStation/0.1"
 
@@ -3643,6 +3888,19 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/station/live":
             self.serve_live_socket()
             return
+        if match := re.fullmatch(r"/api/station/activity/vlm/(\d+)/snapshot", path):
+            path = station_store.vlm_snapshot_path(int(match.group(1)))
+            if path is None:
+                self.send_error_json(HTTPStatus.NOT_FOUND, "Snapshot not found")
+                return
+            image = path.read_bytes()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Cache-Control", "no-store, max-age=0")
+            self.send_header("Content-Length", str(len(image)))
+            self.end_headers()
+            self.wfile.write(image)
+            return
         page_routes = {
             "/api/station/home": home_page,
             "/api/station/devices": devices_page,
@@ -3667,6 +3925,16 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/station/zwave/inclusion":
             self.send_json(zwave_inclusion_state() or {"status": "idle"})
             return
+        if path == "/api/station/matter/status":
+            try:
+                self.send_json(matter_status())
+            except Exception as error:
+                self.log_error("matter status failed: %s", error)
+                self.send_error_json(503, "Matter controller is not available")
+            return
+        if path == "/api/station/matter/commission-status":
+            self.send_json(matter_commission_status())
+            return
         if match := re.fullmatch(r"/api/station/zwave/node/(\d+)", path):
             node_id = int(match.group(1))
             try:
@@ -3690,19 +3958,27 @@ class Handler(SimpleHTTPRequestHandler):
             r"/api/station/camera/([^/]+)/snapshot", path
         ):
             try:
-                image = HA.snapshot(urllib.parse.unquote(match.group(1)))
+                entity_id = urllib.parse.unquote(match.group(1))
+                camera_detail(entity_id)
+                image = HA.snapshot(entity_id)
                 self.send_response(200)
                 self.send_header("Content-Type", "image/jpeg")
                 self.send_header("Cache-Control", "no-store, max-age=0")
                 self.send_header("Content-Length", str(len(image)))
                 self.end_headers()
                 self.wfile.write(image)
+            except KeyError:
+                self.send_error_json(HTTPStatus.NOT_FOUND, "Camera not found")
             except Exception as error:
                 self.send_error_json(502, f"Camera snapshot unavailable: {error}")
             return
         if match := re.fullmatch(r"/api/station/camera/([^/]+)/hls", path):
             try:
-                self.send_json({"url": HA.hls_url(urllib.parse.unquote(match.group(1)))})
+                entity_id = urllib.parse.unquote(match.group(1))
+                camera_detail(entity_id)
+                self.send_json({"url": HA.hls_url(entity_id)})
+            except KeyError:
+                self.send_error_json(HTTPStatus.NOT_FOUND, "Camera not found")
             except Exception as error:
                 self.send_error_json(502, f"Camera stream unavailable: {error}")
             return
@@ -3717,6 +3993,9 @@ class Handler(SimpleHTTPRequestHandler):
         if path.startswith("/api/station/ha-hls/"):
             prefix = "/api/station/ha-hls/"
             upstream_path = "/api/hls/" + (path[len(prefix):] if path.startswith(prefix) else path)
+            query = urllib.parse.urlsplit(self.path).query
+            if query:
+                upstream_path += "?" + query
             self.proxy_stream(upstream_path)
             return
         super().do_GET()
@@ -3740,6 +4019,15 @@ class Handler(SimpleHTTPRequestHandler):
             payload = self.read_json_body()
         except (ValueError, json.JSONDecodeError) as error:
             self.send_error_json(HTTPStatus.BAD_REQUEST, str(error))
+            return
+        if path == "/api/station/activity/vlm":
+            try:
+                self.send_json(record_vlm_activity(payload), HTTPStatus.CREATED)
+            except ValueError as error:
+                self.send_error_json(HTTPStatus.BAD_REQUEST, str(error))
+            except OSError as error:
+                self.log_error("vlm activity failed: %s", error)
+                self.send_error_json(HTTPStatus.BAD_GATEWAY, "Activity could not be saved")
             return
         if path == "/api/station/activity/review":
             ids = payload.get("ids")
@@ -3786,6 +4074,28 @@ class Handler(SimpleHTTPRequestHandler):
                 self.send_error_json(HTTPStatus.BAD_GATEWAY, str(error))
             else:
                 self.send_json(result)
+            return
+        if path == "/api/station/matter/wifi-challenge":
+            try:
+                self.send_json(matter_begin_wifi_prompt())
+            except Exception as error:
+                self.log_error("matter wifi prompt failed")
+                self.send_error_json(502, str(error) or "Wi-Fi credentials were not provided")
+            return
+        if path == "/api/station/matter/wifi-credentials":
+            try:
+                self.send_json(matter_submit_wifi(payload))
+            except ValueError as error:
+                self.send_error_json(HTTPStatus.BAD_REQUEST, str(error))
+            return
+        if path == "/api/station/matter/commission":
+            try:
+                self.send_json(matter_commission(payload))
+            except ValueError as error:
+                self.send_error_json(HTTPStatus.BAD_REQUEST, str(error))
+            except Exception as error:
+                self.log_error("matter commission failed: %s", error)
+                self.send_error_json(502, str(error) or "Matter commissioning failed")
             return
         if path == "/api/station/zwave/inclusion/start":
             try:
@@ -4084,6 +4394,8 @@ class Handler(SimpleHTTPRequestHandler):
                 HA.refresh_access_token()
                 self.proxy_stream(upstream_path, retry=False)
                 return
+            if error.code in {HTTPStatus.NOT_FOUND, HTTPStatus.GONE}:
+                HA.drop_stream_cache(upstream_path)
             self.send_error_json(502, f"Stream proxy unavailable: {error}")
             return
         except Exception as error:
@@ -4116,4 +4428,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

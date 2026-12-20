@@ -116,6 +116,23 @@ def _schema(connection: sqlite3.Connection) -> None:
         connection.execute("ALTER TABLE activity_events ADD COLUMN reviewed INTEGER NOT NULL DEFAULT 0")
     connection.execute(
         """
+        CREATE TABLE IF NOT EXISTS vlm_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at TEXT NOT NULL,
+            camera TEXT NOT NULL,
+            entity_id TEXT NOT NULL DEFAULT '',
+            behavior TEXT NOT NULL,
+            people INTEGER NOT NULL DEFAULT 0,
+            risk_level TEXT NOT NULL DEFAULT 'none',
+            risk_reason TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS vlm_events_time ON vlm_events(created_at DESC, id DESC)"
+    )
+    connection.execute(
+        """
         CREATE TABLE IF NOT EXISTS device_cards (
             node_id INTEGER PRIMARY KEY,
             card_json TEXT NOT NULL,
@@ -666,3 +683,119 @@ def activity_for_nodes(node_ids: list[int], limit: int = 40) -> list[dict]:
         return _run(read)
     except sqlite3.Error as error:
         raise OSError("station database could not be read") from error
+
+
+def vlm_snapshot_dir() -> Path:
+    return Path(os.getenv("STATION_VLM_DIR", "/opt/xthings-station/data/vlm"))
+
+
+def append_vlm_event(
+    camera: str,
+    entity_id: str,
+    behavior: str,
+    people: int,
+    risk_level: str,
+    risk_reason: str,
+    snapshot_name: str = "",
+) -> dict:
+    recorded = {
+        "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "camera": camera,
+        "entity_id": entity_id,
+        "behavior": behavior,
+        "people": people,
+        "risk_level": risk_level,
+        "risk_reason": risk_reason,
+    }
+
+    def insert(connection: sqlite3.Connection) -> None:
+        cursor = connection.execute(
+            """
+            INSERT INTO vlm_events
+                (created_at, camera, entity_id, behavior, people, risk_level, risk_reason)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                recorded["created_at"],
+                camera,
+                entity_id,
+                behavior,
+                people,
+                risk_level,
+                risk_reason,
+            ),
+        )
+        recorded["id"] = cursor.lastrowid
+        stale = connection.execute(
+            """
+            SELECT id FROM vlm_events
+            ORDER BY created_at DESC, id DESC
+            LIMIT -1 OFFSET 200
+            """
+        ).fetchall()
+        if stale:
+            connection.execute(
+                "DELETE FROM vlm_events WHERE id IN (%s)" % ",".join("?" for _ in stale),
+                [row["id"] for row in stale],
+            )
+            for row in stale:
+                path = vlm_snapshot_dir() / f"{row['id']}.jpg"
+                if path.exists():
+                    path.unlink()
+
+    try:
+        _run(insert, write=True)
+    except sqlite3.Error as error:
+        raise OSError("station database could not be written") from error
+    if snapshot_name:
+        inbox = vlm_snapshot_dir() / "inbox" / snapshot_name
+        destination = vlm_snapshot_dir() / f"{recorded['id']}.jpg"
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if inbox.is_file():
+            os.replace(inbox, destination)
+            recorded["snapshot_url"] = f"/api/station/activity/vlm/{recorded['id']}/snapshot"
+        else:
+            recorded["snapshot_url"] = ""
+    else:
+        recorded["snapshot_url"] = ""
+    return recorded
+
+
+def recent_vlm_events(limit: int = 100) -> list[dict]:
+    def read(connection: sqlite3.Connection) -> list[dict]:
+        rows = connection.execute(
+            """
+            SELECT id, created_at, camera, entity_id, behavior, people, risk_level, risk_reason
+            FROM vlm_events
+            ORDER BY created_at DESC, id DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+        events = []
+        for row in rows:
+            snapshot = vlm_snapshot_dir() / f"{row['id']}.jpg"
+            events.append(
+                {
+                    "id": row["id"],
+                    "created_at": row["created_at"],
+                    "camera": row["camera"],
+                    "entity_id": row["entity_id"],
+                    "behavior": row["behavior"],
+                    "people": row["people"],
+                    "risk_level": row["risk_level"],
+                    "risk_reason": row["risk_reason"],
+                    "snapshot_url": f"/api/station/activity/vlm/{row['id']}/snapshot" if snapshot.is_file() else "",
+                }
+            )
+        return events
+
+    try:
+        return _run(read)
+    except sqlite3.Error as error:
+        raise OSError("station database could not be read") from error
+
+
+def vlm_snapshot_path(event_id: int) -> Path | None:
+    path = vlm_snapshot_dir() / f"{event_id}.jpg"
+    return path if path.is_file() else None

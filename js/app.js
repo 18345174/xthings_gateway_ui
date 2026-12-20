@@ -16,6 +16,7 @@ const state = {
   wizardPairing: false,
   wizardProfileReady: false,
   wizardTimer: null,
+  matterStatusTimer: null,
   wizardPollTimer: null,
   wizardJobId: null,
   wizardJobStatus: null,
@@ -965,11 +966,13 @@ function setWizardStep(step) {
 
 function resetDeviceWizard() {
   clearTimeout(state.wizardTimer);
+  clearTimeout(state.matterStatusTimer);
   clearTimeout(state.wizardPollTimer);
   state.wizardProtocol = null;
   state.wizardPairingMode = "classic";
   state.wizardPairing = false;
   state.wizardProfileReady = false;
+  state.matterStatusTimer = null;
   state.wizardStep = 1;
   state.wizardPollTimer = null;
   state.wizardJobId = null;
@@ -996,8 +999,7 @@ function protocolPairMarkup(protocol) {
       <div class="pair-visual matter-pair"><div class="qr-preview" aria-label="Matter pairing QR code"><i></i><i></i><i></i></div><strong>Scan the Matter QR code</strong><span>Or enter the 11-digit setup code printed on the device.</span></div>
       <div class="pair-fields"><h3>Add a Matter device</h3>
         <div class="pair-status"><span>✓</span><div><strong>Matter controller ready</strong><small>Ready to commission · Home Lab Station</small></div></div>
-        <label class="pair-field">Manual pairing code<input class="pair-code-field" id="wizardPairingCode" inputmode="numeric" value="3497 016 227" /></label>
-        <label class="pair-field">Preferred network<select id="wizardNetwork"><option>Thread · HomeLab-2.4</option><option>Wi-Fi · Home Lab</option><option>Ethernet</option></select></label>
+         <label class="pair-field">Manual pairing code<input class="pair-code-field" id="wizardPairingCode" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="11-digit setup code" /></label>
         <div class="pair-field-grid"><label class="pair-field">Device name<input id="wizardDeviceName" value="New Matter light" /></label><label class="pair-field">Room<select id="wizardArea">${areaOptions}</select></label></div>
         <label class="pair-field">Device type<select id="wizardDeviceType">${deviceTypes}</select></label>
       </div></div>`;
@@ -1074,11 +1076,7 @@ async function renderWizardPairing() {
   $("#wizardNext").disabled = true;
   $("#wizardNext").textContent = "Pairing…";
   if (state.wizardProtocol === "Matter") {
-    $("#wizardProfileStep").innerHTML = `<div class="wizard-success wizard-error">
-      <span>!</span><strong>Matter commissioning is not enabled in this POC</strong>
-      <p>The Z-Wave controller flow is live and ready for the current devices. Matter commissioning will be connected in a later implementation pass.</p>
-    </div>`;
-    $("#wizardBack").disabled = false;
+    renderMatterCodeStep();
     return;
   }
   const name = ($("#wizardDeviceName")?.value || "New Z-Wave device").trim();
@@ -1314,48 +1312,175 @@ function renderWizardProfileReady(job) {
   $("#wizardDeviceName")?.focus();
 }
 
+function matterPairingCode(value) {
+  const text = String(value || "").trim();
+  if (/^MT:/i.test(text)) {
+    const payload = text.replace(/\s+/g, "");
+    return payload.length >= 10 ? payload : "";
+  }
+  const digits = text.replace(/[\s-]/g, "");
+  return /^\d{11}$/.test(digits) || /^\d{21}$/.test(digits) ? digits : "";
+}
+
 function renderMatterCodeStep() {
   state.wizardProtocol = "Matter";
-  $("#wizardPairStep").innerHTML = `<div class="pair-fields">
-    <label class="pair-field">Manual pairing code
-      <input id="wizardPairingCode" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="3497-016-227" />
-    </label>
-  </div>`;
-  $("#wizardTitle").textContent = "Add a Matter device";
+  state.wizardPairing = false;
+  state.wizardProfileReady = false;
+  state.matterReady = false;
+  state.matterWifiPrompt = false;
+  clearTimeout(state.matterStatusTimer);
+  state.matterStatusTimer = null;
+  $("#wizardPairStep").innerHTML = `<div class="pair-workspace">
+    <div class="pair-visual matter-pair"><div class="qr-preview" aria-label="Matter setup code"><i></i><i></i><i></i></div><strong>Enter the setup code</strong><span>Use the 11-digit code printed on the device.</span></div>
+    <div class="pair-fields"><h3>Add a Matter device</h3>
+      <div class="pair-status" id="matterReadyStatus"><span>…</span><div><strong>Checking Bluetooth</strong><small></small></div></div>
+      <label class="pair-field">Setup code<input class="pair-code-field" id="wizardPairingCode" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="11-digit code" /></label>
+    </div></div>`;
   setWizardStep(2);
-  $("#wizardBack").textContent = "Cancel";
+  $("#wizardTitle").textContent = "Add a Matter device";
+  $("#wizardBack").textContent = "Back";
   $("#wizardBack").disabled = false;
   $("#wizardNext").textContent = "Add device";
-  $("#wizardNext").disabled = false;
+  $("#wizardNext").disabled = true;
+  $("#wizardPairingCode")?.addEventListener("input", () => {
+    $("#wizardNext").disabled = !state.matterReady || !matterPairingCode($("#wizardPairingCode").value);
+  });
   $("#wizardPairingCode")?.focus();
+  refreshMatterStatus();
+}
+
+async function refreshMatterStatus(attempt = 0) {
+  const slot = $("#matterReadyStatus");
+  if (!slot) return;
+  try {
+    const status = await stationApi("/api/station/matter/status");
+    const ready = Boolean(status.bluetooth_enabled && status.thread_credentials_set);
+    slot.innerHTML = ready
+      ? `<span>✓</span><div><strong>Ready to add</strong><small>Bluetooth is on.</small></div>`
+      : `<span>!</span><div><strong>Controller is not ready</strong><small>${status.bluetooth_enabled ? "Thread network is not configured." : "Bluetooth is not available."}</small></div>`;
+    state.matterReady = ready;
+    $("#wizardNext").disabled = !ready || !matterPairingCode($("#wizardPairingCode")?.value);
+  } catch (error) {
+    state.matterReady = false;
+    if (attempt < 15) {
+      slot.innerHTML = `<span>…</span><div><strong>Checking Matter controller</strong><small>Waiting for Bluetooth service…</small></div>`;
+      state.matterStatusTimer = setTimeout(() => refreshMatterStatus(attempt + 1), 2000);
+      return;
+    }
+    slot.innerHTML = `<span>!</span><div><strong>Controller is not ready</strong><small>${escapeHtml(error.message || "Matter controller is not available")}</small></div>`;
+    $("#wizardNext").disabled = true;
+  }
+}
+
+function renderMatterCommissioned(job) {
+  state.wizardPairing = false;
+  state.wizardProfileReady = true;
+  state.matterWifiPrompt = false;
+  state.wizardJob = job;
+  const node = job.node_id == null ? "" : `Node ${job.node_id}`;
+  $("#wizardTitle").textContent = "Matter device added";
+  $("#wizardProfileStep").innerHTML = `<div class="wizard-success"><span>✓</span><strong>Device commissioned</strong><p>${escapeHtml(node || "The device joined this Station.")} It is on the Matter fabric.</p></div>`;
+  $("#wizardBack").disabled = false;
+  $("#wizardBack").textContent = "Close";
+  $("#wizardNext").disabled = false;
+  $("#wizardNext").textContent = "Done";
+}
+
+function renderMatterWifiPrompt() {
+  if (state.matterWifiPrompt) return;
+  state.matterWifiPrompt = true;
+  $("#wizardTitle").textContent = "Wi-Fi network";
+  $("#wizardProfileStep").innerHTML = `<div class="pair-fields"><h3>This device uses Wi-Fi</h3>
+    <p>Enter the Wi-Fi network for this device. Thread devices connect automatically and do not show this step.</p>
+    <label class="pair-field">Wi-Fi name<input id="wizardWifiSsid" autocomplete="off" maxlength="32" /></label>
+    <label class="pair-field">Wi-Fi password<input id="wizardWifiPassword" type="password" autocomplete="new-password" maxlength="63" /></label>
+  </div>`;
+  $("#wizardBack").disabled = false;
+  $("#wizardBack").textContent = "Cancel";
+  $("#wizardNext").disabled = false;
+  $("#wizardNext").textContent = "Connect";
+  $("#wizardWifiSsid")?.focus();
+}
+
+async function submitMatterWifi() {
+  const ssid = $("#wizardWifiSsid")?.value.trim() || "";
+  const password = $("#wizardWifiPassword")?.value || "";
+  if (!ssid) {
+    showToast("Enter the Wi-Fi name");
+    return;
+  }
+  $("#wizardNext").disabled = true;
+  try {
+    await stationApi("/api/station/matter/wifi-credentials", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ssid, password }),
+    });
+    state.matterWifiPrompt = false;
+    $("#wizardTitle").textContent = "Commissioning";
+    $("#wizardBack").disabled = true;
+    $("#wizardNext").disabled = true;
+    $("#wizardNext").textContent = "Commissioning…";
+    $("#wizardProfileStep").innerHTML = wizardProgressMarkup(70, "Joining the Wi-Fi network", "Keep the device powered on while it connects.");
+  } catch (error) {
+    $("#wizardNext").disabled = false;
+    showToast(error.message || "Wi-Fi was not accepted");
+  }
+}
+
+async function cancelMatterWifi() {
+  state.matterWifiPrompt = false;
+  await stationApi("/api/station/matter/wifi-credentials", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ cancel: true }),
+  }).catch(() => {});
+}
+
+async function watchMatterCommission() {
+  while (state.wizardPairing) {
+    try {
+      const status = await stationApi("/api/station/matter/commission-status");
+      if (status.phase === "needs_wifi") renderMatterWifiPrompt();
+    } catch {
+      // The commission request reports the final error.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
 }
 
 async function startMatterCommission() {
-  const code = ($("#wizardPairingCode")?.value || "").replace(/\D/g, "");
-  if (!/^\d{11}$/.test(code)) {
-    showToast("Enter the 11-digit manual pairing code");
+  const code = matterPairingCode($("#wizardPairingCode")?.value);
+  if (!code) {
+    showToast("Enter the 11-digit setup code");
+    return;
+  }
+  if (state.matterReady === false) {
+    showToast("The Matter controller is not ready");
     return;
   }
   state.wizardPairing = true;
   state.wizardProfileReady = false;
+  state.matterWifiPrompt = false;
   setWizardStep(3);
-  $("#wizardTitle").textContent = "Searching for a device";
-  $("#wizardBack").disabled = false;
+  $("#wizardTitle").textContent = "Commissioning";
+  $("#wizardBack").disabled = true;
   $("#wizardBack").textContent = "Cancel";
   $("#wizardNext").disabled = true;
-  $("#wizardNext").textContent = "Searching…";
-  $("#wizardProfileStep").innerHTML = wizardProgressMarkup(24, "Adding the Matter device", "Keep the device powered on while Station commissions it.");
+  $("#wizardNext").textContent = "Commissioning…";
+  $("#wizardProfileStep").innerHTML = wizardProgressMarkup(28, "Connecting over Bluetooth", "Keep the device powered on and nearby.");
+  watchMatterCommission();
   try {
     const job = await stationApi("/api/station/matter/commission", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ code }),
     });
-    state.wizardJob = job;
-    state.wizardJobId = job.id || null;
-    if (job.status === "completed") renderWizardProfileReady(job);
-    else renderWizardJobError(job.error || job.message || "The device was not added");
+    state.wizardPairing = false;
+    renderMatterCommissioned(job);
   } catch (error) {
+    state.wizardPairing = false;
+    state.matterWifiPrompt = false;
     renderWizardJobError(error.message);
   }
 }
@@ -1460,6 +1585,10 @@ function bindDeviceWizard() {
       renderMatterCodeStep();
       return;
     }
+    if (state.wizardStep === 3 && state.matterWifiPrompt) {
+      submitMatterWifi();
+      return;
+    }
     if (state.wizardStep === 2 && state.wizardProtocol === "Matter") {
       startMatterCommission();
       return;
@@ -1474,6 +1603,12 @@ function bindDeviceWizard() {
       return;
     }
     if (state.wizardStep === 3 && state.wizardProfileReady) {
+      if (state.wizardProtocol === "Matter") {
+        closeModal($("#addDeviceModal"));
+        window.dispatchEvent(new CustomEvent("station:refresh"));
+        showToast("Matter device added");
+        return;
+      }
       saveWizardDeviceName();
       return;
     }
@@ -1490,6 +1625,26 @@ function bindDeviceWizard() {
       $("#wizardTitle").textContent = "Add a device";
       $("#wizardBack").textContent = "Cancel";
       $("#wizardNext").textContent = "Continue";
+      return;
+    }
+    if (state.wizardStep === 3 && state.wizardProtocol === "Matter") {
+      if (state.matterWifiPrompt) {
+        await cancelMatterWifi();
+        state.wizardPairing = false;
+        renderWizardJobError("Wi-Fi setup was cancelled");
+        return;
+      }
+      if (state.wizardPairing) return;
+      if (state.wizardProfileReady) {
+        closeModal($("#addDeviceModal"));
+        return;
+      }
+      setWizardStep(2);
+      $("#wizardTitle").textContent = "Add a Matter device";
+      $("#wizardBack").textContent = "Back";
+      $("#wizardBack").disabled = false;
+      $("#wizardNext").textContent = "Commission device";
+      $("#wizardNext").disabled = !matterPairingCode($("#wizardPairingCode")?.value);
       return;
     }
     if (state.wizardStep === 3 && state.wizardProfileReady) {

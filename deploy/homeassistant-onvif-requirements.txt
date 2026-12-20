@@ -1,0 +1,6 @@
+# Keep these versions aligned with the ONVIF integration manifest shipped by
+# the Home Assistant Core version used by the Station image.
+onvif-zeep-async==4.3.0
+onvif_parsers==2.5.0
+WSDiscovery==2.1.2
+lxml==6.2.1

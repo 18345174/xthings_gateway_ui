@@ -1,0 +1,53 @@
+#!/bin/sh
+set -eu
+
+RUNTIME=/opt/gateway-runtime
+NODE="$RUNTIME/node/bin/node"
+SERVER="$RUNTIME/node_modules/matter-server/dist/esm/MatterServer.js"
+STATE=/var/lib/matter-server
+
+mkdir -p "$STATE"
+
+# Noble 2.8.0 can receive two HCI Reset Complete events during startup and
+# connection setup. Do not ignore the second event: the connection attempt
+# must continue after its own reset. This is idempotent and only patches the
+# known old guard before Matter starts.
+NOBLE_HCI="$RUNTIME/node_modules/@stoprocent/noble/lib/hci-socket/hci.js"
+if [ -f "$NOBLE_HCI" ] && grep -q 'this._stationResetHandled' "$NOBLE_HCI"; then
+    BACKUP="$NOBLE_HCI.station-reset-before-fix"
+    if [ ! -e "$BACKUP" ]; then
+        cp -p "$NOBLE_HCI" "$BACKUP"
+    fi
+    perl -0pi -e 's/    if \(this\._stationResetHandled\) \{\n      debug\("ignoring extra reset complete"\);\n      return;\n    \}\n    this\._stationResetHandled = true;\n//' "$NOBLE_HCI"
+    if grep -q 'this._stationResetHandled' "$NOBLE_HCI"; then
+        echo "Noble reset guard patch did not apply" >&2
+        exit 1
+    fi
+fi
+
+primary_interface=$(ip -o route show default 2>/dev/null | awk 'NR == 1 {print $5}')
+if [ -z "$primary_interface" ]; then
+    primary_interface=eth0
+fi
+
+# s3-uart-mux is Type=simple, so systemd can start this wrapper before the
+# virtual hci0 exists. Wait for the adapter before selecting Matter BLE mode.
+adapter_args=
+for _ in $(seq 1 60); do
+    if [ -d /sys/class/bluetooth/hci0 ] && hciconfig hci0 version >/dev/null 2>&1; then
+        adapter_args="--bluetooth-adapter 0"
+        break
+    fi
+    sleep 1
+done
+
+# The dashboard is deliberately disabled. Home Assistant is the only client
+# and the WebSocket endpoint is bound to loopback.
+exec "$NODE" "$SERVER" \
+    --storage-path "$STATE" \
+    --port 5580 \
+    --listen-address 127.0.0.1 \
+    --primary-interface "$primary_interface" \
+    --default-fabric-label "RK3568 Gateway" \
+    --disable-dashboard \
+    $adapter_args
