@@ -81,7 +81,23 @@
       const stream = await api(detail.hls_api_url);
       if (own) stopSheetStream();
       if (window.Hls?.isSupported()) {
-        const player = new window.Hls({ lowLatencyMode: true });
+        const player = new window.Hls({
+          lowLatencyMode: true,
+          liveSyncDuration: 0.5,
+          liveMaxLatencyDuration: 1.2,
+          liveSyncOnStallIncrease: 0.25,
+          maxLiveSyncPlaybackRate: 1.2,
+          liveDurationInfinity: true,
+        });
+        player.on(window.Hls.Events.ERROR, (_event, data) => {
+          if (!data.fatal) return;
+          player.destroy();
+          if (own && state.hls === player) state.hls = null;
+          const attempt = Number(video.dataset.streamAttempt || "0");
+          if (attempt >= 4) return;
+          video.dataset.streamAttempt = String(attempt + 1);
+          window.setTimeout(() => startStream(video, entityId, own), 800);
+        });
         if (own) state.hls = player;
         player.loadSource(stream.url);
         player.attachMedia(video);

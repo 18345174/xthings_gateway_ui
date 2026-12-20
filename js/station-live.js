@@ -763,13 +763,42 @@
   }
 
   function attachStream(video, camera) {
-    if (!camera) return;
+    if (!camera || !video.isConnected) return;
+    const attempt = Number(video.dataset.streamAttempt || "0");
     api(camera.control_panel_url).then((detail) => api(detail.hls_api_url)).then(({ url }) => {
+      if (!video.isConnected) return;
+      const showFallback = () => {
+        const fallback = video.closest(".poc-video-frame")?.querySelector(".video-stream-fallback");
+        if (fallback) fallback.hidden = false;
+      };
       if (window.Hls?.isSupported()) {
-        const hls = new window.Hls({ lowLatencyMode: true });
+        video._stationHls?.destroy();
+        const hls = new window.Hls({
+          lowLatencyMode: true,
+          liveSyncDuration: 0.5,
+          liveMaxLatencyDuration: 1.2,
+          liveSyncOnStallIncrease: 0.25,
+          maxLiveSyncPlaybackRate: 1.2,
+          liveDurationInfinity: true,
+        });
+        video._stationHls = hls;
+        hls.on(window.Hls.Events.ERROR, (_event, data) => {
+          if (!data.fatal || !video.isConnected) return;
+          hls.destroy();
+          if (video._stationHls === hls) video._stationHls = null;
+          if (attempt >= 4) {
+            showFallback();
+            return;
+          }
+          video.dataset.streamAttempt = String(attempt + 1);
+          window.setTimeout(() => attachStream(video, camera), 800);
+        });
+        hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+          video.dataset.streamAttempt = "0";
+          video.play().catch(() => {});
+        });
         hls.loadSource(url);
         hls.attachMedia(video);
-        video.play().catch(() => {});
         return;
       }
       if (video.canPlayType("application/vnd.apple.mpegurl")) {
@@ -779,8 +808,14 @@
         throw new Error("HLS is not supported");
       }
     }).catch(() => {
-      const fallback = video.closest(".poc-video-frame")?.querySelector(".video-stream-fallback");
-      if (fallback) fallback.hidden = false;
+      if (!video.isConnected) return;
+      if (attempt >= 4) {
+        const fallback = video.closest(".poc-video-frame")?.querySelector(".video-stream-fallback");
+        if (fallback) fallback.hidden = false;
+        return;
+      }
+      video.dataset.streamAttempt = String(attempt + 1);
+      window.setTimeout(() => attachStream(video, camera), 800);
     });
   }
 
