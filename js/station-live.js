@@ -77,6 +77,8 @@
     return null;
   }
 
+  window.stationCardControl = cardControl;
+
   function cardFactValue(reading) {
     if (!reading) return "";
     const unit = String(reading.unit || "");
@@ -1262,7 +1264,7 @@
             <div class="stream-event-body">
               <div class="stream-event-heading"><span class="event-type-badge ${escapeHtml(event.badge)}">${escapeHtml(event.label)}</span><span class="event-source">${escapeHtml(event.source)}</span></div>
               <h3>${escapeHtml(event.title)}</h3>
-              ${event.analysis ? `<div class="analysis-meta"><span class="analysis-count">${event.analysis.people} ${event.analysis.people === 1 ? "person" : "people"}</span><span class="analysis-risk is-${escapeHtml(event.analysis.riskLabel.toLowerCase())}" style="background:${{ High: "#d92d20", Medium: "#e07a12", Low: "#178a45" }[event.analysis.riskLabel] || "#178a45"};color:#fff">${escapeHtml(event.analysis.riskLabel)}</span></div>` : (event.detail ? `<p>${escapeHtml(event.detail)}</p>` : "")}
+              ${event.analysis ? `<div class="analysis-meta"><span class="analysis-count">${event.analysis.people} ${event.analysis.people === 1 ? "person" : "people"}</span><span class="analysis-risk is-${escapeHtml(event.analysis.riskLabel.toLowerCase())}">${escapeHtml(event.analysis.riskLabel)}</span></div>` : (event.detail ? `<p>${escapeHtml(event.detail)}</p>` : "")}
               ${event.snapshotUrl ? `<button type="button" class="stream-event-shot-button" data-activity-shot="${escapeHtml(event.snapshotUrl)}" aria-label="Enlarge camera frame"><img class="stream-event-shot" src="${escapeHtml(event.snapshotUrl)}" alt="Analyzed camera frame" /></button>` : ""}
             </div>
           </article>`;
@@ -1409,6 +1411,8 @@
       <div class="poc-control-links"><a href="http://10.10.10.251:8091/" target="_blank" rel="noreferrer">Open Z-Wave JS settings ↗</a></div>`;
     modal.hidden = false;
   }
+
+  window.openStationDeviceControl = openZwaveControl;
 
   function lockStateLabel(value) {
     if (value === "locked") return "Locked";
@@ -3046,16 +3050,29 @@
     if (commandButton) {
       event.preventDefault();
       event.stopImmediatePropagation();
+      if (commandButton.disabled) return;
       const deviceId = commandButton.closest("[data-zwave-device]")?.dataset.zwaveDevice;
-      const detail = state.summary?.devices.find((item) => item.id === deviceId && item.kind === "zwave");
-      if (!detail || commandButton.disabled) return;
       const command = commandButton.dataset.cardCommand;
-      if (detail.control_type === "switch") pendingSwitch = { id: detail.id, state: command };
-      if (detail.control_type === "lock") pendingLock = { id: detail.id, state: command === "lock" ? "locked" : "unlocked" };
-      if (state.summary) renderDevices(state.summary);
-      if (detail.control_type === "switch") sendLiveSwitchCommand(detail, command);
-      if (detail.control_type === "lock") sendLiveLockCommand(detail, command);
-      watchCardState();
+      const startCardCommand = (detail) => {
+        if (!detail) return;
+        if (detail.control_type === "switch") pendingSwitch = { id: detail.id, state: command };
+        if (detail.control_type === "lock") pendingLock = { id: detail.id, state: command === "lock" ? "locked" : "unlocked" };
+        if (state.summary) renderDevices(state.summary);
+        syncDashboard();
+        if (detail.control_type === "switch") sendLiveSwitchCommand(detail, command);
+        if (detail.control_type === "lock") sendLiveLockCommand(detail, command);
+        watchCardState();
+      };
+      const detail = state.summary?.devices?.find((item) => item.id === deviceId && item.kind === "zwave");
+      if (detail) {
+        startCardCommand(detail);
+        return;
+      }
+      commandButton.classList.add("is-loading");
+      api("/api/station/devices").then((payload) => {
+        const summary = mergePage("devices", payload);
+        startCardCommand((summary.devices || []).find((item) => item.id === deviceId && item.kind === "zwave"));
+      }).catch((error) => console.error(error));
       return;
     }
     const zwaveButton = event.target.closest("[data-zwave-device]");
@@ -3203,7 +3220,22 @@
     if (Array.isArray(update.vlm_events) && update.vlm_events.length) {
       const seen = new Set((state.summary.vlm_events || []).map((item) => item.id));
       const added = update.vlm_events.filter((item) => !seen.has(item.id));
-      if (added.length) state.summary.vlm_events = [...added, ...(state.summary.vlm_events || [])].slice(0, 100);
+      if (added.length) {
+        state.summary.vlm_events = [...added, ...(state.summary.vlm_events || [])].slice(0, 100);
+        syncDashboard();
+      }
+    }
+    const pendingIds = new Set([pendingSwitch?.id, pendingLock?.id].filter(Boolean));
+    if ((update.devices || []).some((patch) => pendingIds.has(patch.id))) {
+      if (pendingSwitch) {
+        const match = (state.summary.devices || []).find((item) => item.id === pendingSwitch.id);
+        if (match && match.switch_state === pendingSwitch.state) pendingSwitch = null;
+      }
+      if (pendingLock) {
+        const match = (state.summary.devices || []).find((item) => item.id === pendingLock.id);
+        if (match && match.lock_state === pendingLock.state) pendingLock = null;
+      }
+      syncDashboard();
     }
     renderPage(activeView());
     const modal = document.getElementById("deviceControlModal");
@@ -3267,8 +3299,13 @@
 
   let pageLoad = 0;
 
+  function syncDashboard() {
+    window.refreshHomeFrame?.(state.summary);
+  }
+
   async function loadPage(view) {
-    const path = pageRoutes[view];
+    const routed = pageRoutes[view];
+    const path = routed || (view === "dashboard" || pendingSwitch || pendingLock ? pageRoutes.devices : "");
     const token = ++pageLoad;
     if (!path) {
       renderPage(view);
@@ -3277,7 +3314,7 @@
     try {
       const payload = await api(path);
       if (token !== pageLoad) return;
-      const summary = mergePage(view, payload);
+      const summary = mergePage(routed ? view : "devices", payload);
       const devices = summary.devices || [];
       if (pendingSwitch) {
         const match = devices.find((item) => item.id === pendingSwitch.id);
@@ -3288,6 +3325,7 @@
         if (match && match.lock_state === pendingLock.state) pendingLock = null;
       }
       renderPage(view);
+      if (!routed || view === "devices" || view === "overview") syncDashboard();
       if (view === "overview" || view === "devices") {
         restoreOpenLock();
         const modal = document.getElementById("deviceControlModal");

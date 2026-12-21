@@ -3031,9 +3031,12 @@ def _camera_groups(states: list[dict]) -> dict[str, list[dict]]:
 
 
 def _camera_record(camera_states: list[dict]) -> dict:
-    def sort_key(state: dict) -> tuple[int, int, str]:
+    def sort_key(state: dict) -> tuple[bool, bool, int, str]:
         _name, _profile, number = _camera_profile(state)
-        return (number is None, number if number is not None else 0, str(state.get("entity_id") or ""))
+        # ONVIF can leave an older duplicate entity restored as unavailable
+        # after an address change. Prefer a live profile before profile order.
+        online = _camera_online(state)
+        return (not online, number is None, number if number is not None else 0, str(state.get("entity_id") or ""))
 
     ordered = sorted(camera_states, key=sort_key)
     primary = ordered[0]
@@ -3137,6 +3140,10 @@ def summary_device(device: dict) -> dict:
     compact["readings"] = readings
     log = [item for item in (device.get("log") or []) if isinstance(item, dict)]
     compact["log"] = log[-5:]
+    statistics = device.get("statistics") if isinstance(device.get("statistics"), dict) else {}
+    last_seen = statistics.get("last_seen")
+    if isinstance(last_seen, str) and last_seen.strip():
+        compact["last_seen"] = last_seen.strip()
     return compact
 
 

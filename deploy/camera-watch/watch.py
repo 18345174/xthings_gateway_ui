@@ -20,12 +20,15 @@ HEALTH = "http://127.0.0.1:8080/health"
 ACTIVITY = "http://127.0.0.1:4180/api/station/activity/vlm"
 INTERVAL = 30
 RESTART_COOLDOWN = 90
+ALIVE_5XX_BEFORE_RESTART = 4
 FAILED_RESTART_BACKOFF = 600
 INBOX = Path("/opt/xthings-station/data/vlm/inbox")
 ROOT = Path("/var/lib/xthings-ai/camera-watch")
 LOG = ROOT / "analysis.log"
 DIAGNOSTIC_LOG = ROOT / "diagnostics.jsonl"
 LAST_RESTART = 0.0
+ALIVE_5XX_STREAK = 0
+SEEN_RECOVERY_COUNT = None
 NEXT_RESTART_AT = 0.0
 PCI_SYSFS = {
     "npu_link_speed": Path("/sys/bus/pci/devices/0002:21:00.0/current_link_speed"),
@@ -126,6 +129,60 @@ def model_service_state():
         return "unknown"
     return (result.stdout or "").strip() or "unknown"
 
+
+
+def npu_recovery_count():
+    raw = _read_sysfs(PCI_SYSFS["npu_recovery_count"])
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def reload_after_npu_reset():
+    """The NPU firmware can reboot while dxllm stays up. Reload the server once the link has settled."""
+    global SEEN_RECOVERY_COUNT
+    count = npu_recovery_count()
+    if count is None:
+        return
+    if SEEN_RECOVERY_COUNT is None:
+        SEEN_RECOVERY_COUNT = count
+        return
+    if count == SEEN_RECOVERY_COUNT:
+        return
+    if not link_is_ready():
+        diagnostic(
+            "npu_reset_waiting_for_link",
+            include_pcie=True,
+            recovery_count=count,
+            previous_count=SEEN_RECOVERY_COUNT,
+            kernel=kernel_tail(),
+        )
+        return
+    log("%s NPU recovered (count %s -> %s); reloading the model after the link settled" % (stamp(), SEEN_RECOVERY_COUNT, count))
+    diagnostic(
+        "npu_reset_reload",
+        include_pcie=True,
+        recovery_count=count,
+        previous_count=SEEN_RECOVERY_COUNT,
+        reason=_read_sysfs(PCI_SYSFS["npu_recovery_reason"]),
+        kernel=kernel_tail(),
+    )
+    try:
+        restart_model(reason="npu_firmware_reset")
+    except Exception as error:
+        diagnostic(
+            "npu_reset_reload_failed",
+            include_pcie=True,
+            recovery_count=count,
+            error_type=type(error).__name__,
+            error=_safe_error(error),
+            kernel=kernel_tail(),
+        )
+        return
+    SEEN_RECOVERY_COUNT = npu_recovery_count()
+    if SEEN_RECOVERY_COUNT is None:
+        SEEN_RECOVERY_COUNT = count
 
 def ensure_model(reason):
     if model_ready():
@@ -493,33 +550,59 @@ def analyze_once(jpeg, request_id, camera_name, attempt):
     return result
 
 
+def note_analysis_ok():
+    global ALIVE_5XX_STREAK
+    ALIVE_5XX_STREAK = 0
+
+
 def analyze(jpeg, request_id, camera_name):
+    global ALIVE_5XX_STREAK
     try:
-        return analyze_once(jpeg, request_id, camera_name, 1)
+        result = analyze_once(jpeg, request_id, camera_name, 1)
+        note_analysis_ok()
+        return result
     except ValueError:
         if not model_ready():
             diagnostic("inference_retry", request_id=request_id, camera=camera_name, reason="invalid_reply_model_unready")
             restart_model(reason="invalid_reply_model_unready")
-            return analyze_once(jpeg, request_id, camera_name, 2)
+            result = analyze_once(jpeg, request_id, camera_name, 2)
+            note_analysis_ok()
+            return result
         try:
-            return analyze_once(jpeg, request_id, camera_name, 2)
+            result = analyze_once(jpeg, request_id, camera_name, 2)
+            note_analysis_ok()
+            return result
         except ModelUnavailable:
             diagnostic("inference_retry", request_id=request_id, camera=camera_name, reason="invalid_reply_followup_5xx")
             restart_model(reason="invalid_reply_followup_5xx")
-            return analyze_once(jpeg, request_id, camera_name, 3)
+            result = analyze_once(jpeg, request_id, camera_name, 3)
+            note_analysis_ok()
+            return result
     except ModelUnavailable:
         if model_ready():
+            ALIVE_5XX_STREAK += 1
+            wedged = ALIVE_5XX_STREAK >= ALIVE_5XX_BEFORE_RESTART and link_is_ready()
             diagnostic(
                 "inference_retry",
                 include_pcie=True,
                 request_id=request_id,
                 camera=camera_name,
-                reason="http_5xx_server_alive",
+                reason="http_5xx_runtime_wedged" if wedged else "http_5xx_server_alive",
+                streak=ALIVE_5XX_STREAK,
                 kernel=kernel_tail(),
             )
+            if wedged:
+                log("%s model is healthy but inference is wedged; restarting after the link settled" % stamp())
+                ALIVE_5XX_STREAK = 0
+                restart_model(reason="http_5xx_runtime_wedged")
+                result = analyze_once(jpeg, request_id, camera_name, 2)
+                note_analysis_ok()
+                return result
             log("%s model returned 5xx but is still serving; retrying without restart" % stamp())
             time.sleep(3)
-            return analyze_once(jpeg, request_id, camera_name, 2)
+            result = analyze_once(jpeg, request_id, camera_name, 2)
+            note_analysis_ok()
+            return result
         diagnostic(
             "inference_retry",
             include_pcie=True,
@@ -529,7 +612,9 @@ def analyze(jpeg, request_id, camera_name):
             kernel=kernel_tail(),
         )
         restart_model(reason="http_5xx_server_down")
-        return analyze_once(jpeg, request_id, camera_name, 2)
+        result = analyze_once(jpeg, request_id, camera_name, 2)
+        note_analysis_ok()
+        return result
 
 
 def publish(camera, scene, people, risk_level, detail, jpeg, request_id):
@@ -581,6 +666,7 @@ def publish(camera, scene, people, risk_level, detail, jpeg, request_id):
 
 
 def cycle():
+    reload_after_npu_reset()
     cycle_id = uuid.uuid4().hex[:12]
     started = time.monotonic()
     try:

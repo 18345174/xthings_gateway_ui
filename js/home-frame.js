@@ -1,18 +1,37 @@
 (() => {
   const MODE_KEY = "xthings-home-frame-mode";
+  const SCENE_KEY = "xthings-home-frame-scene";
   const AREA_KEY = "xthings-home-frame-area";
+  const DELAY_KEY = "xthings-home-frame-delay";
+  const DELAY_NOTICE_KEY = "xthings-home-frame-delay-notice";
+  const sun = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4"/></svg>`;
+  const moon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M16 3.2A8.5 8.5 0 1 0 20.8 15 7 7 0 0 1 16 3.2Z"/></svg>`;
   const SCENES = [
-    { id: "home", name: "Home", mode: null },
-    { id: "away", name: "Away", mode: "away", tag: "Arms Away" },
-    { id: "sleep", name: "Sleep", mode: "stay", tag: "Arms Stay" },
-    { id: "wake", name: "Wake Up", mode: "disarmed" }
+    { id: "home", name: "Home", mode: "disarmed", tag: "At home", icon: "house" },
+    { id: "away", name: "Away", mode: "away", tag: "Arms Away", icon: "shield" },
+    { id: "sleep", name: "Sleep", mode: "stay", tag: "Arms Stay", icon: "moon" },
+    { id: "wake", name: "Wake Up", mode: "disarmed", tag: "Disarms", icon: "sun" }
   ];
+  const storedMode = localStorage.getItem(MODE_KEY) || "disarmed";
+  const storedScene = localStorage.getItem(SCENE_KEY);
+  const storedDelay = Number(localStorage.getItem(DELAY_KEY) || 0);
+  const pendingDelay = storedMode !== "disarmed" && Number.isFinite(storedDelay) && storedDelay > Date.now() ? storedDelay : 0;
+  if (!pendingDelay) {
+    localStorage.removeItem(DELAY_KEY);
+    localStorage.removeItem(DELAY_NOTICE_KEY);
+  }
+  const sceneForMode = (mode, preferred) => {
+    if (mode === "away") return "away";
+    if (mode === "stay") return "sleep";
+    return preferred === "home" || preferred === "wake" ? preferred : "home";
+  };
   const state = {
     summary: null,
-    mode: localStorage.getItem(MODE_KEY) || "disarmed",
+    mode: storedMode,
+    scene: sceneForMode(storedMode, storedScene),
     area: localStorage.getItem(AREA_KEY) || "all",
-    notice: "",
-    delayUntil: 0,
+    notice: pendingDelay ? (localStorage.getItem(DELAY_NOTICE_KEY) || "Exit delay 00:45") : "",
+    delayUntil: pendingDelay,
     now: new Date()
   };
 
@@ -35,7 +54,10 @@
 
   const isOpenSensor = (device) => /\b(open|unlocked|leak|wet|triggered)\b/i.test(`${device.status_label || ""} ${device.lock_state || ""} ${device.switch_state || ""}`);
   const isSafety = (device) => /water|leak|smoke|fire/i.test(`${device.name || ""} ${device.device_class || ""} ${device.status_label || ""}`);
-  const batteryLow = (device) => Number.isFinite(Number(device.battery)) && Number(device.battery) <= 20;
+  const batteryLow = (device) => {
+    const level = batteryPercent(device.battery);
+    return level !== null && level <= 20;
+  };
   const riskWord = (level) => {
     const value = String(level || "none").toLowerCase();
     if (value === "high" || value === "critical") return "High risk";
@@ -55,9 +77,18 @@
       return;
     }
     state.mode = mode;
+    state.scene = sceneForMode(mode, source === "Home" ? "home" : source === "Wake Up" ? "wake" : state.scene);
     localStorage.setItem(MODE_KEY, mode);
+    localStorage.setItem(SCENE_KEY, state.scene);
     state.delayUntil = mode === "disarmed" ? 0 : Date.now() + 45000;
     state.notice = mode === "disarmed" ? "" : `Exit delay 00:45${source ? ` · ${source}` : ""}`;
+    if (state.delayUntil) {
+      localStorage.setItem(DELAY_KEY, String(state.delayUntil));
+      localStorage.setItem(DELAY_NOTICE_KEY, state.notice);
+    } else {
+      localStorage.removeItem(DELAY_KEY);
+      localStorage.removeItem(DELAY_NOTICE_KEY);
+    }
     render();
   };
 
@@ -86,43 +117,53 @@
     return rows.map((item) => `<p>${escapeHtml(clock(item.time))}  ${escapeHtml(item.text)}</p>`).join("");
   };
 
-  const attention = () => {
-    const items = [];
-    if (state.mode !== "disarmed") {
-      others().filter(isOpenSensor).forEach((device) => items.push({ tone: "alarm", tag: "Alarm", title: `${device.name} opened while armed`, action: "Disarm", view: "devices" }));
-    }
-    others().filter((device) => isSafety(device) && isOpenSensor(device)).forEach((device) => items.push({ tone: "alarm", tag: "Alarm", title: `${device.name} needs attention`, action: "Devices", view: "devices" }));
-    events().filter((event) => (event.risk_level || "none") !== "none").forEach((event) => items.push({
-      tone: String(event.risk_level).toLowerCase() === "high" ? "alarm" : "ai",
-      tag: String(event.risk_level).toLowerCase() === "high" ? "Alarm" : "AI",
-      title: `${event.camera || "Camera"} · ${event.behavior || "Analyzed"}`,
-      action: "View",
-      view: "activity",
-      event
-    }));
-    others().filter((device) => device.online === false || batteryLow(device)).forEach((device) => items.push({
-      tone: "maintain",
-      tag: "Maintenance",
-      title: device.online === false ? `${device.name} offline` : `${device.name} battery low`,
-      action: "Devices",
-      view: "devices"
-    }));
-    return items;
+  const alertIcon = {
+    alarm: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3 5 6v6c0 4.2 2.8 7.2 7 8.8 4.2-1.6 7-4.6 7-8.8V6l-7-3Z"/></svg>`,
+    battery: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="7" width="16" height="10" rx="2"/><path d="M20 10h1.2a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1H20"/><path d="M5 12h6"/></svg>`,
+    offline: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m3 9 9-6 9 6"/><path d="M5 10.5V20h14v-9.5"/><path d="m9 20 6-7"/></svg>`,
+    ai: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 8.5 6 6h12l2 2.5v9A1.5 1.5 0 0 1 18.5 19h-13A1.5 1.5 0 0 1 4 17.5v-9Z"/><circle cx="12" cy="13" r="2.4"/></svg>`
   };
 
-  const featured = (items) => items.find((item) => item.event && item.event.snapshot_url) || items.find((item) => item.event);
+  const attention = () => {
+    const items = [];
+    const asleep = (device) => String(device.status_label || "").toLowerCase() === "asleep";
+    const offline = (device) => device.online === false && !asleep(device);
+    if (state.mode !== "disarmed") {
+      others().filter(isOpenSensor).forEach((device) => items.push({ kind: "alarm", tag: "Alarm", title: device.name, detail: "Opened while armed", view: "devices" }));
+    }
+    others().filter((device) => isSafety(device) && isOpenSensor(device)).forEach((device) => items.push({ kind: "alarm", tag: "Alarm", title: device.name, detail: "Safety sensor triggered", view: "devices" }));
+    events().slice(0, 8).forEach((event) => {
+      const behavior = String(event.behavior || "").replace(/\s+/g, " ").trim() || "Scene analyzed";
+      items.push({
+        kind: "ai",
+        action: "analysis",
+        eventId: event.id,
+        tag: whenLabel(event.created_at),
+        title: event.camera || "Camera",
+        detail: behavior,
+        shot: event.snapshot_url || ""
+      });
+    });
+    others().forEach((device) => {
+      if (offline(device)) items.push({ kind: "offline", tag: "Offline", title: device.name, detail: "Not responding", view: "devices" });
+      const level = batteryPercent(device.battery);
+      if (level !== null && level <= 20) items.push({ kind: "battery", action: "device", deviceId: device.id, tag: whenLabel(deviceSeen(device)), title: device.name, detail: "Battery low" });
+    });
+    return items;
+  };
 
   const securityCard = () => {
     const openDevices = others().filter(isOpenSensor);
     const delay = Math.max(0, Math.ceil((state.delayUntil - Date.now()) / 1000));
-    const notice = delay ? state.notice.replace(/00:45/, `00:${String(delay).padStart(2, "0")}`) : state.notice;
+    const countdown = delay ? state.notice.replace(/00:45/, `00:${String(delay).padStart(2, "0")}`) : "";
+    const notice = delay ? "" : state.notice;
     const sensorValue = openDevices.length ? `${openDevices.length} open` : "All closed";
     const sensorDetail = openDevices.length === 1 ? openDevices[0].name : openDevices.length > 1 ? openDevices.slice(0, 2).map((device) => device.name).join(", ") : "";
     return `<section class="hf-card hf-security">
       <div class="hf-status">
         <span class="hf-mark ${escapeHtml(state.mode)}" aria-hidden="true">${state.mode === "stay" ? house : shield}</span>
         <div>
-          <small>Current status</small>
+          <small class="${countdown ? "is-delay" : ""}">${escapeHtml(countdown || "Current status")}</small>
           <strong>${escapeHtml(modeLabel())}</strong>
         </div>
       </div>
@@ -131,16 +172,21 @@
         <strong>${escapeHtml(sensorValue)}</strong>
         ${sensorDetail ? `<em>${escapeHtml(sensorDetail)}</em>` : ""}
       </div>
-      <div class="hf-arms">
-        ${["disarmed", "stay", "away"].map((mode) => `<button type="button" data-mode="${mode}" class="${state.mode === mode ? "is-on" : ""}">${mode === "disarmed" ? "Disarm" : mode === "stay" ? "Arm Stay" : "Arm Away"}</button>`).join("")}
+      <div class="hf-arms" role="group" aria-label="Security mode">
+        ${[
+          ["disarmed", "Disarm", `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8.2a4 4 0 0 1 7.5-1.8"/></svg>`],
+          ["stay", "Arm Stay", house],
+          ["away", "Arm Away", shield]
+        ].map(([mode, label, icon]) => `<button type="button" data-mode="${mode}" aria-pressed="${state.mode === mode ? "true" : "false"}" class="${state.mode === mode ? "is-on" : ""}"><span class="hf-arm-ico" aria-hidden="true">${icon}</span><span>${label}</span></button>`).join("")}
       </div>
       ${notice ? `<div class="hf-notice">${escapeHtml(notice)}</div>` : ""}
     </section>`;
   };
 
+  const sceneIcon = (scene) => scene.icon === "shield" ? shield : scene.icon === "moon" ? moon : scene.icon === "sun" ? sun : house;
   const sceneCard = () => `<section class="hf-card hf-scenes">
     <div class="hf-card-title"><h2>Scenes</h2></div>
-    <div class="hf-scene-row">${SCENES.map((scene) => `<button class="hf-scene" type="button" data-scene="${scene.id}"><b>${escapeHtml(scene.name)}</b>${scene.tag ? `<i>${escapeHtml(scene.tag)}</i>` : ""}</button>`).join("")}<button class="hf-scene hf-scene-add" type="button" aria-label="Add scene"><b>+</b></button></div>
+    <div class="hf-scene-row" role="group" aria-label="Scenes">${SCENES.map((scene) => `<button class="hf-scene is-${scene.id}${state.scene === scene.id ? " is-on" : ""}" type="button" data-scene="${scene.id}" aria-pressed="${state.scene === scene.id ? "true" : "false"}"><span class="hf-scene-ico" aria-hidden="true">${sceneIcon(scene)}</span><span class="hf-scene-copy"><b>${escapeHtml(scene.name)}</b><i>${escapeHtml(scene.tag)}</i></span></button>`).join("")}</div>
   </section>`;
 
   const activityCard = () => `<section class="hf-card hf-activity">
@@ -162,20 +208,83 @@
     </div>
   </section>`;
 
+  const whenLabel = (value) => {
+    const date = value instanceof Date ? value : eventDate(value);
+    if (!date) return "";
+    const time = clock(date);
+    if (date.toDateString() === state.now.toDateString()) return time;
+    return `${new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" }).format(date)} ${time}`;
+  };
+  const deviceSeen = (device) => {
+    const stamps = [];
+    (device.log || []).forEach((item) => stamps.push(eventDate(item.time)));
+    activity().forEach((item) => {
+      if (item.device_id === device.id || item.node_id === device.node_id) stamps.push(eventDate(item.time));
+    });
+    stamps.push(eventDate(device.last_seen));
+    return stamps.filter(Boolean).sort((left, right) => right - left)[0] || null;
+  };
   const attentionCard = () => {
     const items = attention();
-    const lead = featured(items);
-    const rest = items.filter((item) => item !== lead);
-    if (!items.length) {
-      return `<section class="hf-card hf-attention"><h2>Needs Attention</h2><div class="hf-empty"><div><b>✓</b><strong>Nothing needs attention</strong><small>Last check ${escapeHtml(clock(state.now))}</small></div></div></section>`;
-    }
-    const leadMarkup = lead?.event ? `<button class="hf-vlm ${lead.tone}" type="button" data-open="activity">
-      <span class="hf-shot">${lead.event.snapshot_url ? `<img alt="" src="${escapeHtml(lead.event.snapshot_url)}">` : ""}<b>LIVE</b></span>
-      <span><small>VLM analysis</small><p>${escapeHtml(lead.event.behavior || "Scene analyzed")}</p><p>${escapeHtml(lead.event.risk_reason || `${lead.event.people ?? 0} people`)}</p><em>View analysis</em></span>
-      <span class="hf-risk ${lead.tone === "alarm" ? "high" : ""}"><small>Risk level</small><strong>${escapeHtml(riskWord(lead.event.risk_level))}</strong><small>Review</small></span>
-    </button>` : "";
-    const rows = (lead?.event ? rest : items).map((item) => `<button class="hf-row ${item.tone}" type="button" data-open="${item.view}"><i></i><span><small>${escapeHtml(item.tag)}</small><strong>${escapeHtml(item.title)}</strong></span><em>${escapeHtml(item.action)}</em></button>`).join("");
-    return `<section class="hf-card hf-attention"><h2>Needs Attention</h2>${leadMarkup}${rows}</section>`;
+    const body = items.length
+      ? `<div class="hf-attention-list">${items.map((item) => {
+          const action = item.action === "analysis"
+            ? ` data-attention="analysis" data-event-id="${escapeHtml(item.eventId)}"`
+            : item.action === "device"
+              ? ` data-attention="device" data-device-id="${escapeHtml(item.deviceId)}"`
+              : ` data-open="${escapeHtml(item.view)}"`;
+          return `<button class="hf-alert is-${escapeHtml(item.kind)}" type="button"${action}><span class="hf-alert-icon">${item.shot ? `<img alt="" src="${escapeHtml(item.shot)}">` : alertIcon[item.kind] || ""}</span><span class="hf-alert-copy"><strong>${escapeHtml(item.title)}</strong><small>${escapeHtml(item.detail)}</small></span>${item.tag ? `<time class="hf-alert-time">${escapeHtml(item.tag)}</time>` : ""}</button>`;
+        }).join("")}</div>`
+      : `<div class="hf-empty"><div><b>✓</b><strong>All clear</strong><small>Nothing needs attention</small></div></div>`;
+    return `<section class="hf-card hf-attention"><div class="hf-attention-head"><h2>Needs Attention</h2></div>${body}</section>`;
+  };
+  const analysisDialog = () => {
+    let box = document.getElementById("hfAnalysisDialog");
+    if (box) return box;
+    box = document.createElement("div");
+    box.id = "hfAnalysisDialog";
+    box.className = "hf-dialog";
+    box.hidden = true;
+    box.innerHTML = `<div class="hf-dialog-card" role="dialog" aria-modal="true" aria-labelledby="hfAnalysisTitle"><button class="hf-dialog-close" type="button" data-dialog-close aria-label="Close">×</button><img data-dialog-image alt="" /><div class="hf-dialog-copy"><h2 id="hfAnalysisTitle" data-dialog-title></h2><time data-dialog-time></time><p data-dialog-count></p><p data-dialog-body></p></div></div>`;
+    const close = () => {
+      if (box.hidden) return;
+      box.hidden = true;
+      window.syncPageScrollLock?.();
+    };
+    box.addEventListener("click", (event) => {
+      if (event.target === box || event.target.closest("[data-dialog-close]")) close();
+    });
+    box.addEventListener("wheel", (event) => {
+      const card = box.querySelector(".hf-dialog-card");
+      const canScroll = card && card.contains(event.target) && card.scrollHeight > card.clientHeight + 1;
+      if (!canScroll) event.preventDefault();
+    }, { passive: false });
+    box.addEventListener("touchmove", (event) => {
+      const card = box.querySelector(".hf-dialog-card");
+      if (!card || !card.contains(event.target)) event.preventDefault();
+    }, { passive: false });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") close();
+    });
+    document.body.append(box);
+    return box;
+  };
+  const openAnalysis = (event) => {
+    const box = analysisDialog();
+    const image = box.querySelector("[data-dialog-image]");
+    const people = Number(event.people);
+    const behavior = String(event.behavior || "").replace(/\s+/g, " ").trim() || "Scene analyzed";
+    box.querySelector(".hf-dialog-card").classList.toggle("is-text", !event.snapshot_url);
+    image.hidden = !event.snapshot_url;
+    image.src = event.snapshot_url || "";
+    image.alt = event.camera || "Camera analysis";
+    box.querySelector("[data-dialog-title]").textContent = event.camera || "Camera";
+    box.querySelector("[data-dialog-time]").textContent = whenLabel(event.created_at);
+    box.querySelector("[data-dialog-count]").textContent = Number.isFinite(people) ? `${people} ${people === 1 ? "person" : "people"}` : "";
+    box.querySelector("[data-dialog-body]").textContent = behavior;
+    const wasHidden = box.hidden;
+    box.hidden = false;
+    if (wasHidden) window.syncPageScrollLock?.();
   };
 
   const batteryPercent = (value) => {
@@ -214,44 +323,59 @@
     if (device.sensor_page === "motion") return /motion|active/i.test(device.status_label || "") ? "Motion" : "Clear";
     return device.status_label || (device.online === false ? "Offline" : "Ready");
   };
+  const deviceStatus = (device) => {
+    if (device.control_type === "switch") {
+      if (device.switch_state === "on") return { label: "On", tone: "good" };
+      if (device.switch_state === "off") return { label: "Off", tone: "idle" };
+    }
+    if (device.control_type === "lock") {
+      if (device.lock_state === "locked") return { label: "Locked", tone: "good" };
+      if (device.lock_state === "unlocked") return { label: "Unlocked", tone: "warn" };
+    }
+    const label = device.status_label || (device.online === false ? "Offline" : "Ready");
+    const lower = String(label).toLowerCase();
+    if (lower === "asleep") return { label: "Asleep", tone: "idle" };
+    if (lower === "ready" || lower === "awake" || lower === "responding") return { label, tone: "good" };
+    if (/leak|wet|triggered|open/.test(lower)) return { label, tone: "warn" };
+    return { label, tone: device.online === false ? "bad" : "idle" };
+  };
   const deviceButton = (device) => {
     const batteryValue = batteryPercent(device.battery);
     const batteryTone = batteryValue === null ? "" : batteryValue <= 20 ? "low" : batteryValue <= 50 ? "mid" : "high";
     const battery = batteryValue === null ? "" : `<span class="device-battery ${batteryTone}">${batteryIcon(batteryValue)}${batteryValue}%</span>`;
     const type = deviceTypeName(device.device_class) || "Z-Wave";
-    const node = device.node_id === undefined || device.node_id === null || device.node_id === "" ? "" : ` · Node ${escapeHtml(String(device.node_id))}`;
-    const switched = device.control_type === "switch" || device.control_type === "lock";
-    const on = device.control_type === "switch" ? device.switch_state === "on" : device.lock_state === "locked";
-    const label = device.control_type === "switch" ? (device.switch_state === "on" ? "On" : device.switch_state === "off" ? "Off" : "Unknown") : (device.lock_state === "locked" ? "Locked" : device.lock_state === "unlocked" ? "Unlocked" : "Unknown");
-    const command = device.control_type === "switch" ? (on ? "off" : "on") : (on ? "unlock" : "lock");
-    const action = switched
-      ? `<div class="device-card-action"><span>${escapeHtml(label)}</span><button class="card-switch${on ? " is-on" : ""}" type="button" data-card-command="${command}" aria-label="${escapeHtml(label)}"><i></i></button></div>`
+    const control = window.stationCardControl?.(device);
+    const action = control
+      ? `<div class="device-card-action"><span>${escapeHtml(control.label)}</span><button class="card-switch${control.on ? " is-on" : ""}${control.loading ? " is-loading" : ""}" type="button" data-card-command="${escapeHtml(control.command)}" aria-label="${escapeHtml(control.aria)}"${control.disabled ? " disabled" : ""}><i></i></button></div>`
       : `<p class="device-facts">${escapeHtml(deviceFacts(device))}</p>`;
     return `<article class="device-card device-card-plain" data-zwave-device="${escapeHtml(device.id)}" data-area="${escapeHtml(device.area || "")}">
-      <div class="device-card-top"><span class="device-icon" aria-hidden="true"><i data-lucide="${lucideName(device)}"></i></span><div class="device-card-identity"><h3>${escapeHtml(device.name)}</h3><p class="device-meta">${escapeHtml(type)}${node}</p></div>${battery}</div>
+      <div class="device-card-top"><span class="device-icon" aria-hidden="true"><i data-lucide="${lucideName(device)}"></i></span><div class="device-card-identity"><h3>${escapeHtml(device.name)}</h3><p class="device-meta">${escapeHtml(type)}</p></div>${battery}</div>
       ${action}
     </article>`;
   };
-  const cameraButton = (device) => `<button class="hf-cam" type="button" data-open="live">${device.snapshot_url ? `<img alt="${escapeHtml(device.name)}" src="${escapeHtml(device.snapshot_url)}">` : ""}<b>${device.online === false ? "OFF" : "LIVE"}</b><span>${escapeHtml(device.name)}</span></button>`;
+  const cameraButton = (device) => `<button class="hf-cam" type="button" data-open="live">${device.snapshot_url ? `<img alt="${escapeHtml(device.name)}" src="${escapeHtml(device.snapshot_url)}">` : ""}<span class="hf-cam-meta"><b class="${device.online === false ? "is-off" : ""}">${device.online === false ? "OFF" : "LIVE"}</b><strong>${escapeHtml(device.name)}</strong></span></button>`;
 
   const floor = () => {
+    const all = devices().filter(inArea);
     const cams = cameras();
     const cards = others();
     const areas = ["all", ...new Set(devices().map((device) => device.area).filter(Boolean))];
-    const remainder = cams.length % 3;
-    const besideCount = remainder === 1 ? Math.min(6, cards.length) : remainder === 2 ? Math.min(2, cards.length) : 0;
-    const beside = cards.slice(0, besideCount);
-    const below = cards.slice(besideCount);
-    const count = !cams.length ? "count-0" : remainder === 1 ? "count-1" : remainder === 2 ? "count-2" : "count-3";
-    const complete = remainder ? cams.slice(0, -remainder) : cams;
-    const tail = remainder ? cams.slice(-remainder) : [];
+    const areaCount = (area) => devices().filter((device) => area === "all" || device.area === area).length;
+    const fullCount = Math.floor(cams.length / 3) * 3;
+    const complete = cams.slice(0, fullCount);
+    const tail = cams.slice(fullCount);
+    const cameraRows = complete.length ? `<div class="hf-cams">${complete.map(cameraButton).join("")}</div>` : "";
+    const beside = tail.length === 1 ? cards.slice(0, 4) : cards;
+    const wrapped = tail.length === 1 ? cards.slice(4) : [];
+    const mixed = tail.length ? `<div class="hf-mix is-${tail.length}"><div class="hf-mix-cams">${tail.map(cameraButton).join("")}</div>${beside.length ? `<div class="hf-side">${beside.map(deviceButton).join("")}</div>` : ""}</div>` : "";
+    const belowCards = tail.length ? wrapped : cards;
+    const below = belowCards.length ? `<div class="hf-device-grid">${belowCards.map(deviceButton).join("")}</div>` : "";
+    const summary = [`${cams.length} camera${cams.length === 1 ? "" : "s"}`, `${cards.length} device${cards.length === 1 ? "" : "s"}`].join(" · ");
     return `<section class="hf-card hf-floor">
-      <h2>Devices by area</h2>
-      <div class="hf-areas">${areas.map((area) => `<button type="button" data-area="${escapeHtml(area)}" class="${state.area === area ? "is-on" : ""}">${escapeHtml(area === "all" ? "All" : area)}</button>`).join("")}</div>
-      ${complete.length ? `<div class="hf-cams count-3">${complete.map(cameraButton).join("")}</div>` : ""}
-      ${tail.length || beside.length ? `<div class="hf-cams ${count}">${tail.map(cameraButton).join("")}${beside.length ? `<div class="hf-side">${beside.map(deviceButton).join("")}</div>` : ""}</div>` : ""}
-      ${below.length ? `<div class="hf-device-row">${below.map(deviceButton).join("")}</div>` : ""}
-      ${!cams.length && !cards.length ? `<p class="hf-none">No devices in this area.</p>` : ""}
+      <div class="hf-floor-head"><h2>Devices by area</h2><span>${summary}</span></div>
+      <div class="hf-areas">${areas.map((area) => `<button type="button" data-area="${escapeHtml(area)}" class="${state.area === area ? "is-on" : ""}">${escapeHtml(area === "all" ? "All" : area)}<b>${areaCount(area)}</b></button>`).join("")}</div>
+      ${cameraRows}${mixed}${below}
+      ${!all.length ? `<p class="hf-none">No devices in this area.</p>` : ""}
     </section>`;
   };
 
@@ -263,16 +387,27 @@
     const when = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(state.now);
     view.innerHTML = `<div class="hf">
       <header class="hf-head"><h1>Hello</h1><p>${place} · ${escapeHtml(when)}</p></header>
-      <div class="hf-top"><div class="hf-left">${securityCard()}${sceneCard()}</div>${attentionCard()}</div>
+      <div class="hf-top"><div class="hf-left">${securityCard()}${sceneCard()}</div><div class="hf-attention-slot">${attentionCard()}</div></div>
       ${activityCard()}
       ${floor()}
     </div>`;
     view.querySelectorAll("[data-mode]").forEach((button) => button.addEventListener("click", () => setMode(button.dataset.mode)));
     view.querySelectorAll("[data-scene]").forEach((button) => button.addEventListener("click", () => {
       const scene = SCENES.find((item) => item.id === button.dataset.scene);
-      if (scene?.mode) setMode(scene.mode, scene.name);
+      if (scene) setMode(scene.mode, scene.name);
     }));
     view.querySelectorAll("[data-open]").forEach((button) => button.addEventListener("click", () => openView(button.dataset.open)));
+    view.querySelector(".hf-attention-list")?.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-attention]");
+      if (!button) return;
+      event.preventDefault();
+      if (button.dataset.attention === "analysis") {
+        const item = events().find((entry) => String(entry.id) === button.dataset.eventId);
+        if (item) openAnalysis(item);
+        return;
+      }
+      if (button.dataset.attention === "device") window.openStationDeviceControl?.(button.dataset.deviceId);
+    });
     view.querySelectorAll("[data-area]").forEach((button) => button.addEventListener("click", () => {
       state.area = button.dataset.area;
       localStorage.setItem(AREA_KEY, state.area);
@@ -282,16 +417,46 @@
   };
 
   const refresh = async () => {
+    const current = state.summary || {};
     try {
-      const response = await fetch("/api/station/summary", { cache: "no-store" });
-      if (response.ok) state.summary = await response.json();
+      const [devicesResponse, activityResponse] = await Promise.all([
+        fetch("/api/station/devices", { cache: "no-store" }),
+        fetch("/api/station/activity", { cache: "no-store" })
+      ]);
+      const next = { ...current };
+      if (devicesResponse.ok) {
+        const payload = await devicesResponse.json();
+        next.devices = payload.devices || [];
+        if (payload.areas) next.areas = payload.areas;
+        if (payload.default_area) next.default_area = payload.default_area;
+        if (payload.connectors) next.connectors = payload.connectors;
+        if (payload.counts) next.counts = payload.counts;
+      }
+      if (activityResponse.ok) {
+        const payload = await activityResponse.json();
+        next.vlm_events = payload.vlm_events || [];
+        next.activity_events = payload.activity_events || [];
+      }
+      state.summary = next;
     } catch (error) {}
     state.now = new Date();
     if (state.delayUntil && Date.now() >= state.delayUntil) {
       state.delayUntil = 0;
       state.notice = "";
+      localStorage.removeItem(DELAY_KEY);
+      localStorage.removeItem(DELAY_NOTICE_KEY);
     }
     render();
+  };
+
+  window.refreshHomeFrame = (summary) => {
+    if (summary) {
+      if (!Array.isArray(summary.vlm_events) && Array.isArray(state.summary?.vlm_events)) {
+        summary.vlm_events = state.summary.vlm_events;
+      }
+      state.summary = summary;
+    }
+    if (root()) render();
   };
 
   const boot = () => {
@@ -304,6 +469,8 @@
       if (Date.now() >= state.delayUntil) {
         state.delayUntil = 0;
         state.notice = "";
+        localStorage.removeItem(DELAY_KEY);
+        localStorage.removeItem(DELAY_NOTICE_KEY);
       }
       render();
     }, 1000);

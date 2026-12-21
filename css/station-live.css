@@ -5541,18 +5541,18 @@ body:has(#view-activity.active) .content {
 }
 
 #view-activity .analysis-risk.is-high {
-  background: #d92d20;
-  color: #fff;
+  background: #fdecec;
+  color: #c43232;
 }
 
 #view-activity .analysis-risk.is-medium {
-  background: #e07a12;
-  color: #fff;
+  background: #fff1e0;
+  color: #b86a12;
 }
 
 #view-activity .analysis-risk.is-low {
-  background: #178a45;
-  color: #fff;
+  background: #e8f7ee;
+  color: #1a8a48;
 }
 
 #view-activity .stream-day {

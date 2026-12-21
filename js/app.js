@@ -1670,11 +1670,36 @@ function bindDeviceWizard() {
   });
 }
 
+function syncPageScrollLock() {
+  const locked = Boolean(document.querySelector(".modal-backdrop:not([hidden]), #hfAnalysisDialog:not([hidden])"));
+  const root = document.documentElement;
+  if (locked) {
+    if (!root.classList.contains("hf-scroll-lock")) {
+      root.dataset.scrollY = String(window.scrollY || root.scrollTop || 0);
+      document.body.style.top = `-${root.dataset.scrollY}px`;
+      root.classList.add("hf-scroll-lock");
+    }
+    document.body.style.overflow = "hidden";
+    return;
+  }
+  if (!root.classList.contains("hf-scroll-lock")) {
+    document.body.style.overflow = "";
+    return;
+  }
+  const y = Number(root.dataset.scrollY || 0);
+  root.classList.remove("hf-scroll-lock");
+  document.body.style.top = "";
+  document.body.style.overflow = "";
+  delete root.dataset.scrollY;
+  window.scrollTo(0, y);
+}
+window.syncPageScrollLock = syncPageScrollLock;
+
 function openModal(id) {
   const modal = $(id);
   if (!modal) return;
   modal.hidden = false;
-  document.body.style.overflow = "hidden";
+  syncPageScrollLock();
 }
 
 function closeModal(modal) {
@@ -1685,7 +1710,7 @@ function closeModal(modal) {
   }
   if (modal?.id === "deviceControlModal") window.dismissStationLock?.();
   modal.hidden = true;
-  if (!$$(".modal-backdrop:not([hidden])").length) document.body.style.overflow = "";
+  syncPageScrollLock();
   if (modal?.id === "riskEventModal") {
     requestAnimationFrame(() => {
       if ($("#view-overview")?.classList.contains("active")) lastRiskTrigger?.focus();
