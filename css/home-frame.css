@@ -189,17 +189,48 @@
 .hf-scene.is-wake.is-on { background: #e8f0ff; color: var(--hf-blue); box-shadow: inset 0 0 0 1px rgba(47, 111, 237, 0.22); }
 .hf-scene.is-on .hf-scene-ico { background: rgba(255, 255, 255, 0.82); color: inherit; }
 .hf-scene.is-on i { color: inherit; opacity: 0.78; }
-.hf-activity { position: relative; margin-top: 12px; }
-.hf-activity-all { position: absolute; top: 12px; right: 14px; }
-.hf-activity-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 24px; row-gap: 10px; align-items: start; padding-right: 72px; }
-.hf-activity-label h2 { margin: 0; font-size: 14px; line-height: 20px; }
-.hf-facts { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; margin-left: 36px; align-items: start; }
-.hf-facts h3 { margin: 0; font-size: 14px; font-weight: 700; line-height: 20px; }
-.hf-chart { min-width: 0; }
-.hf-bars { display: flex; align-items: flex-end; justify-content: space-between; height: 72px; border-bottom: 1px solid var(--hf-line); }
-.hf-bars i { width: 5px; flex: 0 0 5px; display: block; border-radius: 2px 2px 0 0; background: #7f9cc4; }
-.hf-axis { display: flex; justify-content: space-between; margin-top: 4px; color: var(--hf-muted); font-size: 11px; }
-.hf-activity p { color: var(--hf-muted); font-size: 12px; line-height: 1.45; }
+.hf-activity { margin-top: 12px; }
+.hf-activity-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.hf-activity-head h2 { margin: 0; font-size: 15px; letter-spacing: -0.02em; }
+.hf-activity-head span,
+.hf-activity-empty { color: var(--hf-muted); font-size: 12px; }
+.hf-chart { min-width: 0; margin-bottom: 14px; }
+.hf-plot,
+.hf-axis { display: grid; grid-template-columns: 28px minmax(0, 1fr); column-gap: 8px; }
+.hf-yaxis {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-end;
+  height: 72px;
+  color: var(--hf-muted);
+  font-size: 11px;
+  line-height: 1;
+}
+.hf-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  height: 72px;
+  border-left: 1px solid #c5d0dc;
+  border-bottom: 1px solid #c5d0dc;
+  background: linear-gradient(to top, transparent 35px, #e7eef6 35px, #e7eef6 36px, transparent 36px);
+}
+.hf-bars i { flex: 1 1 0; min-width: 0; display: block; border-radius: 3px 3px 0 0; background: #8eadd4; }
+.hf-bars i.is-empty { background: #e4ebf3; }
+.hf-bars i.is-now { background: var(--hf-blue); }
+.hf-axis { margin-top: 4px; }
+.hf-xaxis { grid-column: 2; display: flex; justify-content: space-between; color: var(--hf-muted); font-size: 11px; }
+.hf-activity-split { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(220px, 0.8fr); gap: 10px; }
+.hf-activity-panel { min-width: 0; padding: 10px 12px 8px; border-radius: 12px; background: #f6f8fb; }
+.hf-activity-panel h3 { margin: 0 0 6px; font-size: 13px; }
+.hf-activity-row { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 8px; align-items: center; min-height: 32px; }
+.hf-activity-row + .hf-activity-row { border-top: 1px solid #e6edf4; }
+.hf-activity-row time { color: var(--hf-muted); font-size: 12px; font-weight: 650; }
+.hf-activity-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.hf-plan { display: flex; flex-direction: column; justify-content: center; }
+.hf-plan p { margin: 0; font-size: 14px; font-weight: 700; }
+.hf-plan small { display: block; margin-top: 4px; color: var(--hf-muted); font-size: 12px; line-height: 1.4; }
 
 .hf-attention {
   display: flex;
@@ -479,7 +510,7 @@ html.hf-scroll-lock body { position: fixed; left: 0; right: 0; width: 100%; }
 .hf-none { padding: 18px 4px; color: var(--hf-muted); }
 
 @media (max-width: 1100px) {
-  .hf-top, .hf-security, .hf-activity-grid, .hf-facts, .hf-vlm, .hf-cams, .hf-mix.is-1, .hf-mix.is-2 { grid-template-columns: 1fr; }
+  .hf-top, .hf-security, .hf-activity-split, .hf-vlm, .hf-cams, .hf-mix.is-1, .hf-mix.is-2 { grid-template-columns: 1fr; }
   .hf-attention { max-height: 420px; }
   .hf-scene-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .hf-sensor { justify-self: start; text-align: left; }

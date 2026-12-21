@@ -92,7 +92,7 @@
     render();
   };
 
-  const bars = () => {
+  const hourCounts = () => {
     const counts = Array.from({ length: 24 }, () => 0);
     const start = new Date(state.now);
     start.setHours(0, 0, 0, 0);
@@ -104,18 +104,13 @@
       if (ms < start.getTime() || ms >= end) return;
       counts[time.getHours()] += 1;
     });
-    const max = Math.max(1, ...counts);
-    return counts.map((count) => `<i style="height:${count ? Math.max(4, Math.round((count / max) * 68)) : 0}px"></i>`).join("");
+    return counts;
   };
 
-  const recentLines = () => {
-    const rows = [
-      ...events().map((event) => ({ time: eventDate(event.created_at), text: event.behavior || event.camera || "Camera event" })),
-      ...activity().map((event) => ({ time: eventDate(event.time), text: event.message || event.device_name || "Device event" }))
-    ].filter((item) => item.time && item.text !== "sample").sort((a, b) => b.time - a.time).slice(0, 2);
-    if (!rows.length) return "<p>No recent events</p>";
-    return rows.map((item) => `<p>${escapeHtml(clock(item.time))}  ${escapeHtml(item.text)}</p>`).join("");
-  };
+  const recentItems = () => [
+    ...events().map((event) => ({ time: eventDate(event.created_at), text: event.behavior || event.camera || "Camera event" })),
+    ...activity().map((event) => ({ time: eventDate(event.time), text: event.message || event.device_name || "Device event" }))
+  ].filter((item) => item.time && item.text !== "sample").sort((a, b) => b.time - a.time).slice(0, 3);
 
   const alertIcon = {
     alarm: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3 5 6v6c0 4.2 2.8 7.2 7 8.8 4.2-1.6 7-4.6 7-8.8V6l-7-3Z"/></svg>`,
@@ -189,24 +184,51 @@
     <div class="hf-scene-row" role="group" aria-label="Scenes">${SCENES.map((scene) => `<button class="hf-scene is-${scene.id}${state.scene === scene.id ? " is-on" : ""}" type="button" data-scene="${scene.id}" aria-pressed="${state.scene === scene.id ? "true" : "false"}"><span class="hf-scene-ico" aria-hidden="true">${sceneIcon(scene)}</span><span class="hf-scene-copy"><b>${escapeHtml(scene.name)}</b><i>${escapeHtml(scene.tag)}</i></span></button>`).join("")}</div>
   </section>`;
 
-  const activityCard = () => `<section class="hf-card hf-activity">
-    <button class="hf-link hf-activity-all" type="button" data-open="activity">View all</button>
-    <div class="hf-activity-grid">
-      <div class="hf-activity-label"><h2>24-hour activity</h2></div>
-      <div class="hf-facts">
-        <h3>Recent</h3>
-        <h3>Next plan</h3>
+  const activityCard = () => {
+    const counts = hourCounts();
+    const total = counts.reduce((sum, count) => sum + count, 0);
+    const peak = Math.max(0, ...counts);
+    const scale = peak <= 1 ? 1 : (() => {
+      const power = 10 ** Math.floor(Math.log10(peak));
+      const steps = [1, 2, 5, 10];
+      return steps.find((step) => step * power >= peak) * power;
+    })();
+    const mid = Math.round(scale / 2);
+    const hour = state.now.getHours();
+    const chart = counts.map((count, index) => {
+      const height = count ? Math.max(4, Math.round((count / scale) * 72)) : 2;
+      return `<i class="${index === hour ? "is-now" : ""}${count ? "" : " is-empty"}" style="height:${height}px"></i>`;
+    }).join("");
+    const yAxis = [scale, mid, 0].filter((value, index, all) => all.indexOf(value) === index).map((value) => `<span>${value}</span>`).join("");
+    const rows = recentItems();
+    const recent = rows.length
+      ? rows.map((item) => `<div class="hf-activity-row"><time>${escapeHtml(whenLabel(item.time))}</time><span>${escapeHtml(item.text)}</span></div>`).join("")
+      : `<p class="hf-activity-empty">No recent events</p>`;
+    return `<section class="hf-card hf-activity">
+      <div class="hf-activity-head">
+        <div><h2>24-hour activity</h2><span>${total ? `${total} event${total === 1 ? "" : "s"} today` : "No events today"}</span></div>
+        <button class="hf-link" type="button" data-open="activity">View all</button>
       </div>
       <div class="hf-chart">
-        <div class="hf-bars" aria-hidden="true">${bars()}</div>
-        <div class="hf-axis" aria-hidden="true"><span>0</span><span>6</span><span>12</span><span>18</span><span>24</span></div>
+        <div class="hf-plot">
+          <div class="hf-yaxis" aria-hidden="true">${yAxis}</div>
+          <div class="hf-bars" aria-hidden="true">${chart}</div>
+        </div>
+        <div class="hf-axis" aria-hidden="true"><div class="hf-xaxis"><span>0</span><span>6</span><span>12</span><span>18</span><span>24</span></div></div>
       </div>
-      <div class="hf-facts">
-        <div>${recentLines()}</div>
-        <div><p>None scheduled</p><p>From Automation, not from a scene</p></div>
+      <div class="hf-activity-split">
+        <div class="hf-activity-panel">
+          <h3>Recent</h3>
+          ${recent}
+        </div>
+        <div class="hf-activity-panel hf-plan">
+          <h3>Next plan</h3>
+          <p>None scheduled</p>
+          <small>From Automation, not from a scene</small>
+        </div>
       </div>
-    </div>
-  </section>`;
+    </section>`;
+  };
 
   const whenLabel = (value) => {
     const date = value instanceof Date ? value : eventDate(value);
