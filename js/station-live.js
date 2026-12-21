@@ -923,6 +923,23 @@
     return `${device.snapshot_url}?t=${Date.now()}`;
   }
 
+  function syncDeviceNames(summary) {
+    (summary.devices || []).forEach((device) => {
+      const selector = device.kind === "camera"
+        ? `#deviceGrid [data-device-id="${CSS.escape(device.id)}"]`
+        : `#deviceGrid [data-zwave-device="${CSS.escape(device.id)}"]`;
+      const card = document.querySelector(selector);
+      if (!card || !device.name) return;
+      card.querySelectorAll("h3").forEach((title) => {
+        if (title.textContent !== device.name) title.textContent = device.name;
+      });
+      const search = device.kind === "camera"
+        ? `${device.name} ${device.protocol || ""} ${device.area || ""}`
+        : `${device.name} ${device.protocol || ""} ${device.area || ""} ${device.device_class || ""}`;
+      card.dataset.search = search.toLowerCase();
+    });
+  }
+
   function syncCardControls(summary) {
     (summary.devices || []).forEach((device) => {
       if (device.kind === "camera") return;
@@ -961,6 +978,7 @@
     });
     const catalogAreas = (window.stationDeviceCatalog || []).map((device) => `${device.id}:${device.area}`).join(",");
     const signature = `${summary.devices.map((device) => `${device.id}:${device.online}:${device.area}:${device.status_label || ""}:${device.battery ?? ""}:${cardSensorFacts(device).join("/")}:${(device.log || []).slice(-1)[0]?.time || ""}`).join(",")}|${(summary.areas || []).join("|")}|${catalogAreas}`;
+    syncDeviceNames(summary);
     syncCardControls(summary);
     if (grid.dataset.signature === signature) return;
     grid.dataset.signature = signature;

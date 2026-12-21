@@ -508,6 +508,19 @@ def save_device_cards(devices: list[dict], header: dict) -> None:
         raise OSError("station database could not be written") from error
 
 
+def update_device_card(node_id: int, fields: dict) -> bool:
+    devices, header = read_device_cards()
+    found = False
+    for device in devices:
+        if device.get("node_id") != node_id:
+            continue
+        device.update(fields)
+        found = True
+    if found:
+        save_device_cards(devices, header)
+    return found
+
+
 def read_device_cards() -> tuple[list[dict], dict]:
     def read(connection: sqlite3.Connection) -> tuple[list[dict], dict]:
         cards = []

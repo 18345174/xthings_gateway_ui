@@ -2293,6 +2293,15 @@ def set_node_device_info(node_id: int, payload: dict) -> dict:
             raise ValueError("Device name must be 1 to 80 characters")
         zwave_command("node.set_name", {"nodeId": node_id, "name": name, "updateCC": False}, timeout=15)
         result["name"] = name
+        try:
+            station_store.update_device_card(node_id, {"name": name})
+        except OSError as error:
+            print(f"device card update failed: {error}")
+        try:
+            LIVE.broadcast({"type": "update", "devices": [{"id": f"zwave-node-{node_id}", "node_id": node_id, "name": name}]})
+        except Exception:
+            pass
+        schedule_live_snapshot(node_id)
     if "area" in payload:
         area = str(payload.get("area") or "").strip()
         if len(area) > 80:
