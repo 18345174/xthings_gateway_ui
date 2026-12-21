@@ -32,6 +32,8 @@
     area: localStorage.getItem(AREA_KEY) || "all",
     notice: pendingDelay ? (localStorage.getItem(DELAY_NOTICE_KEY) || "Exit delay 00:45") : "",
     delayUntil: pendingDelay,
+    todayHours: null,
+    countedKeys: new Set(),
     now: new Date()
   };
 
@@ -43,7 +45,23 @@
     const date = new Date(String(value || "").replace(/([+-]\d{2})(\d{2})$/, "$1:$2"));
     return Number.isNaN(date.getTime()) ? null : date;
   };
-  const clock = (date) => new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" }).format(date || state.now);
+  const ZONE = "America/Los_Angeles";
+  const zoneParts = (date) => {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: ZONE, year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23"
+    }).formatToParts(date);
+    const value = (type) => parts.find((part) => part.type === type)?.value || "";
+    const hour = Number(value("hour"));
+    return { year: value("year"), month: value("month"), day: value("day"), hour: hour === 24 ? 0 : hour };
+  };
+  const zoneHour = (date) => zoneParts(date).hour;
+  const zoneDayKey = (date) => {
+    const parts = zoneParts(date);
+    return `${parts.year}-${parts.month}-${parts.day}`;
+  };
+  const clock = (date) => new Intl.DateTimeFormat("en-US", { timeZone: ZONE, hour: "numeric", minute: "2-digit" }).format(date || state.now);
+  const placeStamp = (date = new Date()) => new Intl.DateTimeFormat("en-US", { timeZone: ZONE, month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(date);
   const devices = () => state.summary?.devices || [];
   const inArea = (device) => state.area === "all" || device.area === state.area;
   const cameras = () => devices().filter((device) => device.kind === "camera" && inArea(device));
@@ -92,25 +110,63 @@
     render();
   };
 
+  const dayStart = (date = state.now) => {
+    const parts = zoneParts(date);
+    const wall = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), 0, 0, 0);
+    let utc = wall;
+    for (let pass = 0; pass < 3; pass += 1) {
+      const shown = zoneParts(new Date(utc));
+      const shownUtc = Date.UTC(Number(shown.year), Number(shown.month) - 1, Number(shown.day), shown.hour, 0, 0);
+      utc = wall - (shownUtc - utc);
+    }
+    return new Date(utc);
+  };
   const hourCounts = () => {
+    if (Array.isArray(state.todayHours) && state.todayHours.length === 24) return state.todayHours.slice();
     const counts = Array.from({ length: 24 }, () => 0);
-    const start = new Date(state.now);
-    start.setHours(0, 0, 0, 0);
+    const start = dayStart();
     const end = start.getTime() + 24 * 3600000;
     const stamp = (value) => eventDate(value);
     [...events().map((item) => stamp(item.created_at)), ...activity().map((item) => stamp(item.time))].forEach((time) => {
       if (!time) return;
       const ms = time.getTime();
       if (ms < start.getTime() || ms >= end) return;
-      counts[time.getHours()] += 1;
+      counts[zoneHour(time)] += 1;
     });
     return counts;
   };
-
-  const recentItems = () => [
-    ...events().map((event) => ({ time: eventDate(event.created_at), text: event.behavior || event.camera || "Camera event" })),
-    ...activity().map((event) => ({ time: eventDate(event.time), text: event.message || event.device_name || "Device event" }))
-  ].filter((item) => item.time && item.text !== "sample").sort((a, b) => b.time - a.time).slice(0, 3);
+  const applyTodayHours = (payload) => {
+    const raw = payload?.today_hours;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
+    const start = dayStart();
+    const end = start.getTime() + 24 * 3600000;
+    const counts = Array.from({ length: 24 }, () => 0);
+    Object.entries(raw).forEach(([hour, count]) => {
+      const date = eventDate(`${hour}:00:00Z`);
+      if (!date) return;
+      const ms = date.getTime();
+      if (ms < start.getTime() || ms >= end) return;
+      counts[zoneHour(date)] += Number(count) || 0;
+    });
+    state.todayHours = counts;
+    state.countedKeys = new Set([
+      ...(payload.vlm_events || []).map((item) => `vlm:${item.id}`),
+      ...(payload.activity_events || []).map((item) => `activity:${item.id}`),
+    ]);
+  };
+  const countFreshEvents = (items, seen, field, prefix) => {
+    if (!Array.isArray(state.todayHours)) return;
+    const start = dayStart().getTime();
+    const end = start + 24 * 3600000;
+    items.forEach((item) => {
+      const key = `${prefix}:${item?.id}`;
+      if (!item || item.id == null || seen.has(String(item.id)) || state.countedKeys?.has(key)) return;
+      const date = eventDate(item[field]);
+      if (!date || date.getTime() < start || date.getTime() >= end) return;
+      state.todayHours[zoneHour(date)] += 1;
+      state.countedKeys.add(key);
+    });
+  };
 
   const alertIcon = {
     alarm: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3 5 6v6c0 4.2 2.8 7.2 7 8.8 4.2-1.6 7-4.6 7-8.8V6l-7-3Z"/></svg>`,
@@ -188,26 +244,18 @@
     const counts = hourCounts();
     const total = counts.reduce((sum, count) => sum + count, 0);
     const peak = Math.max(0, ...counts);
-    const scale = peak <= 1 ? 1 : (() => {
-      const power = 10 ** Math.floor(Math.log10(peak));
-      const steps = [1, 2, 5, 10];
-      return steps.find((step) => step * power >= peak) * power;
-    })();
+    const scale = Math.max(1, peak);
     const mid = Math.round(scale / 2);
-    const hour = state.now.getHours();
+    const hour = zoneHour(state.now);
     const chart = counts.map((count, index) => {
-      const height = count ? Math.max(4, Math.round((count / scale) * 72)) : 2;
-      return `<i class="${index === hour ? "is-now" : ""}${count ? "" : " is-empty"}" style="height:${height}px"></i>`;
+      const height = count ? Math.max(4, Math.round((count / scale) * 128)) : 2;
+      return `<i class="${index === hour ? "is-now" : ""}${count ? "" : " is-empty"}" style="height:${height}px" title="${count}"></i>`;
     }).join("");
     const yAxis = [scale, mid, 0].filter((value, index, all) => all.indexOf(value) === index).map((value) => `<span>${value}</span>`).join("");
-    const rows = recentItems();
-    const recent = rows.length
-      ? rows.map((item) => `<div class="hf-activity-row"><time>${escapeHtml(whenLabel(item.time))}</time><span>${escapeHtml(item.text)}</span></div>`).join("")
-      : `<p class="hf-activity-empty">No recent events</p>`;
     return `<section class="hf-card hf-activity">
       <div class="hf-activity-head">
-        <div><h2>24-hour activity</h2><span>${total ? `${total} event${total === 1 ? "" : "s"} today` : "No events today"}</span></div>
-        <button class="hf-link" type="button" data-open="activity">View all</button>
+        <h2>24-hour activity</h2>
+        <span>${total ? `${total} event${total === 1 ? "" : "s"} today` : "No events today"}</span>
       </div>
       <div class="hf-chart">
         <div class="hf-plot">
@@ -216,17 +264,6 @@
         </div>
         <div class="hf-axis" aria-hidden="true"><div class="hf-xaxis"><span>0</span><span>6</span><span>12</span><span>18</span><span>24</span></div></div>
       </div>
-      <div class="hf-activity-split">
-        <div class="hf-activity-panel">
-          <h3>Recent</h3>
-          ${recent}
-        </div>
-        <div class="hf-activity-panel hf-plan">
-          <h3>Next plan</h3>
-          <p>None scheduled</p>
-          <small>From Automation, not from a scene</small>
-        </div>
-      </div>
     </section>`;
   };
 
@@ -234,8 +271,8 @@
     const date = value instanceof Date ? value : eventDate(value);
     if (!date) return "";
     const time = clock(date);
-    if (date.toDateString() === state.now.toDateString()) return time;
-    return `${new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" }).format(date)} ${time}`;
+    if (zoneDayKey(date) === zoneDayKey(state.now)) return time;
+    return `${new Intl.DateTimeFormat("en-US", { timeZone: ZONE, month: "short", day: "numeric" }).format(date)} ${time}`;
   };
   const deviceSeen = (device) => {
     const stamps = [];
@@ -375,7 +412,15 @@
       ${action}
     </article>`;
   };
-  const cameraButton = (device) => `<button class="hf-cam" type="button" data-open="live">${device.snapshot_url ? `<img alt="${escapeHtml(device.name)}" src="${escapeHtml(device.snapshot_url)}">` : ""}<span class="hf-cam-meta"><b class="${device.online === false ? "is-off" : ""}">${device.online === false ? "OFF" : "LIVE"}</b><strong>${escapeHtml(device.name)}</strong></span></button>`;
+  const cameraShot = (device) => {
+    if (!device.snapshot_url) return "";
+    const id = String(device.primary_entity_id || device.id || "");
+    const current = id ? document.querySelector(`#view-dashboard [data-live-snapshot="${CSS.escape(id)}"]`) : null;
+    const base = current?.src.split("?")[0] || "";
+    if (base.endsWith(device.snapshot_url)) return current.src;
+    return `${device.snapshot_url}?t=${Date.now()}`;
+  };
+  const cameraButton = (device) => `<button class="hf-cam" type="button" data-open="live">${device.snapshot_url ? `<img alt="${escapeHtml(device.name)}" src="${escapeHtml(cameraShot(device))}" data-live-snapshot="${escapeHtml(device.primary_entity_id || device.id || "")}">` : ""}<span class="hf-cam-meta"><b class="${device.online === false ? "is-off" : ""}">${device.online === false ? "OFF" : "LIVE"}</b><strong>${escapeHtml(device.name)}</strong></span></button>`;
 
   const floor = () => {
     const all = devices().filter(inArea);
@@ -413,7 +458,7 @@
       seen.add(id);
       merged.push(item);
     });
-    return merged.slice(0, 100);
+    return merged.sort((left, right) => (eventDate(right.created_at || right.time)?.getTime() || 0) - (eventDate(left.created_at || left.time)?.getTime() || 0)).slice(0, 100);
   };
   const render = () => {
     const view = root();
@@ -422,10 +467,9 @@
     const pageX = window.scrollX;
     const pageY = window.scrollY;
     view.classList.add("hf-root");
-    const place = "Los Angeles";
-    const when = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(state.now);
+    const when = placeStamp();
     view.innerHTML = `<div class="hf">
-      <header class="hf-head"><h1>Hello</h1><p>${place} · ${escapeHtml(when)}</p></header>
+      <header class="hf-head"><h1>Hello</h1><p data-vegas-clock>Las Vegas · ${escapeHtml(when)}</p></header>
       <div class="hf-top"><div class="hf-left">${securityCard()}${sceneCard()}</div><div class="hf-attention-slot">${attentionCard()}</div></div>
       ${activityCard()}
       ${floor()}
@@ -460,10 +504,15 @@
 
   const refresh = async () => {
     const current = state.summary || {};
+    state.now = new Date();
+    const start = dayStart();
+    const end = new Date(start.getTime() + 24 * 3600000);
+    const stamp = (date) => date.toISOString().replace(/\.\d{3}Z$/, "Z");
+    const activityUrl = `/api/station/activity?since=${encodeURIComponent(stamp(start))}&until=${encodeURIComponent(stamp(end))}`;
     try {
       const [devicesResponse, activityResponse] = await Promise.all([
         fetch("/api/station/devices", { cache: "no-store" }),
-        fetch("/api/station/activity", { cache: "no-store" })
+        fetch(activityUrl, { cache: "no-store" })
       ]);
       const next = { ...current };
       if (devicesResponse.ok) {
@@ -478,10 +527,10 @@
         const payload = await activityResponse.json();
         next.vlm_events = mergeById(payload.vlm_events, current.vlm_events);
         next.activity_events = mergeById(payload.activity_events, current.activity_events);
+        applyTodayHours(payload);
       }
       state.summary = next;
     } catch (error) {}
-    state.now = new Date();
     if (state.delayUntil && Date.now() >= state.delayUntil) {
       state.delayUntil = 0;
       state.notice = "";
@@ -494,8 +543,13 @@
   window.refreshHomeFrame = (summary) => {
     if (summary) {
       const previous = state.summary || {};
+      const previousVlm = new Set((previous.vlm_events || []).map((item) => String(item.id)));
+      const previousActivity = new Set((previous.activity_events || []).map((item) => String(item.id)));
       summary.vlm_events = mergeById(summary.vlm_events, previous.vlm_events);
       summary.activity_events = mergeById(summary.activity_events, previous.activity_events);
+      state.now = new Date();
+      countFreshEvents(summary.vlm_events, previousVlm, "created_at", "vlm");
+      countFreshEvents(summary.activity_events, previousActivity, "time", "activity");
       if ((!Array.isArray(summary.devices) || !summary.devices.length) && Array.isArray(previous.devices) && previous.devices.length) {
         summary.devices = previous.devices;
       }
@@ -509,6 +563,8 @@
     refresh();
     setInterval(refresh, 20000);
     setInterval(() => {
+      const vegas = root()?.querySelector("[data-vegas-clock]");
+      if (vegas) vegas.textContent = `Las Vegas · ${placeStamp()}`;
       if (!state.delayUntil) return;
       state.now = new Date();
       if (Date.now() >= state.delayUntil) {

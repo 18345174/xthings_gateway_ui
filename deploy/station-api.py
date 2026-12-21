@@ -3366,15 +3366,20 @@ def devices_page() -> dict:
     }
 
 
-def activity_page() -> dict:
+def activity_page(since: str = "", until: str = "") -> dict:
     _header, devices = station_zwave_view(False)
     try:
         vlm_events = station_store.recent_vlm_events()
     except OSError:
         vlm_events = []
+    try:
+        today_hours = station_store.event_hour_counts(since, until) if since and until else {}
+    except OSError:
+        today_hours = {}
     return {
         "activity_events": activity_events([summary_device(device) for device in devices]),
         "vlm_events": vlm_events,
+        "today_hours": today_hours,
     }
 
 
@@ -3917,10 +3922,19 @@ class Handler(SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(image)
             return
+        if path == "/api/station/activity":
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            since = (query.get("since") or [""])[0]
+            until = (query.get("until") or [""])[0]
+            try:
+                self.send_json(activity_page(since, until))
+            except Exception as error:
+                self.log_error("page failed: %s", error)
+                self.send_error_json(503, "Station page unavailable")
+            return
         page_routes = {
             "/api/station/home": home_page,
             "/api/station/devices": devices_page,
-            "/api/station/activity": activity_page,
             "/api/station/cameras": cameras_page,
             "/api/station/connectors": connectors_page,
         }

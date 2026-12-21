@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -131,6 +132,30 @@ def _schema(connection: sqlite3.Connection) -> None:
     connection.execute(
         "CREATE INDEX IF NOT EXISTS vlm_events_time ON vlm_events(created_at DESC, id DESC)"
     )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS vlm_hour_counts (
+            hour TEXT PRIMARY KEY,
+            count INTEGER NOT NULL
+        )
+        """
+    )
+    seeded = connection.execute(
+        "SELECT value FROM station_meta WHERE key='vlm_hour_seed'"
+    ).fetchone()
+    if seeded is None:
+        connection.execute(
+            """
+            INSERT INTO vlm_hour_counts(hour, count)
+            SELECT substr(created_at, 1, 13), COUNT(*)
+            FROM vlm_events
+            GROUP BY substr(created_at, 1, 13)
+            ON CONFLICT(hour) DO UPDATE SET count = excluded.count
+            """
+        )
+        connection.execute(
+            "INSERT INTO station_meta(key, value) VALUES('vlm_hour_seed', '1')"
+        )
     connection.execute(
         """
         CREATE TABLE IF NOT EXISTS device_cards (
@@ -739,6 +764,13 @@ def append_vlm_event(
             ),
         )
         recorded["id"] = cursor.lastrowid
+        connection.execute(
+            """
+            INSERT INTO vlm_hour_counts(hour, count) VALUES(?, 1)
+            ON CONFLICT(hour) DO UPDATE SET count = count + 1
+            """,
+            (recorded["created_at"][:13],),
+        )
         stale = connection.execute(
             """
             SELECT id FROM vlm_events
@@ -772,6 +804,43 @@ def append_vlm_event(
     else:
         recorded["snapshot_url"] = ""
     return recorded
+
+
+_INSTANT = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+_HOUR = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}$")
+
+
+def event_hour_counts(since: str, until: str) -> dict[str, int]:
+    """Hour totals for a local day. Camera counts stay after old snapshots are deleted."""
+    if not _INSTANT.match(since) or not _INSTANT.match(until) or since >= until:
+        return {}
+
+    def read(connection: sqlite3.Connection) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for row in connection.execute(
+            "SELECT hour, count FROM vlm_hour_counts WHERE hour >= ? AND hour < ?",
+            (since[:13], until[:13]),
+        ):
+            counts[str(row["hour"])] = int(row["count"])
+        for row in connection.execute(
+            """
+            SELECT substr(time, 1, 13) AS hour, COUNT(*) AS count
+            FROM activity_events
+            WHERE time >= ? AND time < ?
+            GROUP BY substr(time, 1, 13)
+            """,
+            (since, until),
+        ):
+            hour = str(row["hour"] or "")
+            if not _HOUR.match(hour):
+                continue
+            counts[hour] = counts.get(hour, 0) + int(row["count"])
+        return counts
+
+    try:
+        return _run(read)
+    except sqlite3.Error as error:
+        raise OSError("station database could not be read") from error
 
 
 def recent_vlm_events(limit: int = 100) -> list[dict]:

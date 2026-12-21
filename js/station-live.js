@@ -1,6 +1,21 @@
 (() => {
   const state = { summary: null, snapshotTimer: null, liveSocket: null };
 
+  const ZONE = "America/Los_Angeles";
+  const zoneParts = (date) => {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: ZONE, year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23"
+    }).formatToParts(date);
+    const value = (type) => parts.find((part) => part.type === type)?.value || "00";
+    const hour = Number(value("hour"));
+    return {
+      year: value("year"), month: value("month"), day: value("day"),
+      hour: String(hour === 24 ? 0 : hour).padStart(2, "0"),
+      minute: value("minute"), second: value("second")
+    };
+  };
+  const zoneText = (date, options) => new Intl.DateTimeFormat("en-US", { timeZone: ZONE, ...options }).format(date);
   const text = (value) => document.createTextNode(String(value));
   const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (character) => ({
     "&": "&amp;",
@@ -176,7 +191,7 @@
         severityLabel: level === "none" ? "正常" : level === "high" ? "高风险" : "需关注",
         type: "Cameras",
         icon: "◉",
-        time: Number.isNaN(created.getTime()) ? "" : created.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
+        time: Number.isNaN(created.getTime()) ? "" : zoneText(created, { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" }),
         age: minutesAgo === 0 ? "刚刚" : `${minutesAgo} 分钟前`,
         source: "Station VLM",
         deviceName: event.camera,
@@ -202,7 +217,7 @@
         severityLabel: "Service",
         type: "Devices",
         icon: "Z",
-        time: new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }),
+        time: zoneText(new Date(), { hour12: false, hour: "2-digit", minute: "2-digit" }),
         age: "Just now",
         source: "Z-Wave JS",
         deviceName: "Z-Wave controller",
@@ -223,7 +238,7 @@
         severityLabel: "Service",
         type: "Devices",
         icon: "Z",
-        time: new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }),
+        time: zoneText(new Date(), { hour12: false, hour: "2-digit", minute: "2-digit" }),
         age: "Just now",
         source: "Z-Wave JS",
         deviceName: "Z-Wave network",
@@ -245,7 +260,7 @@
         severityLabel: "Camera",
         type: "Cameras",
         icon: "◉",
-        time: new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
+        time: zoneText(new Date(), { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" }),
         age: "Just now",
         source: "ONVIF",
         deviceName: "ONVIF cameras",
@@ -1246,12 +1261,12 @@
     const activity = document.querySelector("#activityStream");
     if (activity) {
       const events = activityFeedItems(summary);
-      const today = new Date().toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" });
+      const today = zoneText(new Date(), { year: "numeric", month: "long", day: "numeric" });
       let lastDay = "";
       const rows = events.map((event) => {
         const createdMs = eventTime(event.created_at);
         const created = new Date(createdMs || NaN);
-        const day = Number.isNaN(created.getTime()) ? "" : created.toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" });
+        const day = Number.isNaN(created.getTime()) ? "" : zoneText(created, { year: "numeric", month: "long", day: "numeric" });
         const level = event.severity || "none";
         const heading = day && day !== lastDay
           ? `<div class="stream-day"><span>${day === today ? "Today" : escapeHtml(day)}</span>${day === today ? `<b>${escapeHtml(day)}</b>` : ""}</div>`
@@ -1259,7 +1274,7 @@
         lastDay = day || lastDay;
         return `${heading}
           <article class="stream-event ${event.risk ? "risk-event" : ""}" data-event-id="${event.id ?? ""}" data-event-type="${escapeHtml(event.type)}" data-event-severity="${escapeHtml(event.severity || "none")}" data-event-risk="${event.risk ? "true" : "false"}" data-event-search="${escapeHtml(event.search)}">
-            <span class="stream-time">${Number.isNaN(created.getTime()) ? "--:--" : created.toLocaleTimeString("en-US", { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" })}<small>${activityAgeLabel(created)}</small></span>
+            <span class="stream-time">${Number.isNaN(created.getTime()) ? "--:--" : zoneText(created, { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" })}<small>${activityAgeLabel(created)}</small></span>
             <span class="stream-line"><i class="stream-dot ${level === "high" ? "critical" : level === "low" ? "warning" : "success"}"></i></span>
             <div class="stream-event-body">
               <div class="stream-event-heading"><span class="event-type-badge ${escapeHtml(event.badge)}">${escapeHtml(event.label)}</span><span class="event-source">${escapeHtml(event.source)}</span></div>
@@ -1431,15 +1446,15 @@
   function lockEventTime(value) {
     const created = new Date(String(value || "").replace(/([+-]\d{2})(\d{2})$/, "$1:$2"));
     if (Number.isNaN(created.getTime())) return "";
-    const pad = (part) => String(part).padStart(2, "0");
-    return `${created.getFullYear()}-${pad(created.getMonth() + 1)}-${pad(created.getDate())} ${pad(created.getHours())}:${pad(created.getMinutes())}:${pad(created.getSeconds())}`;
+    const parts = zoneParts(created);
+    return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second}`;
   }
 
   function eventClock(value) {
     const created = new Date(String(value || "").replace(/([+-]\d{2})(\d{2})$/, "$1:$2"));
     return Number.isNaN(created.getTime())
       ? ""
-      : created.toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit" });
+      : zoneText(created, { hour12: false, hour: "2-digit", minute: "2-digit" });
   }
 
   let pendingLock = null;
@@ -3373,7 +3388,7 @@
 
   function tickClock() {
     const now = new Date();
-    const value = now.toLocaleTimeString("en-GB", { hour12: false, hour: "2-digit", minute: "2-digit" });
+    const value = zoneText(now, { hour12: false, hour: "2-digit", minute: "2-digit" });
     document.querySelectorAll("[data-live-clock]").forEach((clock) => { clock.textContent = value; });
     document.querySelectorAll("[data-home-clock]").forEach((clock) => { clock.textContent = value; });
   }
