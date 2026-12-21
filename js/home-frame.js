@@ -379,9 +379,26 @@
     </section>`;
   };
 
+  const mergeById = (incoming, existing) => {
+    const next = Array.isArray(incoming) ? incoming : [];
+    const prev = Array.isArray(existing) ? existing : [];
+    const seen = new Set();
+    const merged = [];
+    [...next, ...prev].forEach((item) => {
+      if (!item || item.id == null || item.id === "") return;
+      const id = String(item.id);
+      if (seen.has(id)) return;
+      seen.add(id);
+      merged.push(item);
+    });
+    return merged.slice(0, 100);
+  };
   const render = () => {
     const view = root();
     if (!view) return;
+    const listScroll = view.querySelector(".hf-attention-list")?.scrollTop || 0;
+    const pageX = window.scrollX;
+    const pageY = window.scrollY;
     view.classList.add("hf-root");
     const place = "Los Angeles";
     const when = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(state.now);
@@ -397,6 +414,9 @@
       if (scene) setMode(scene.mode, scene.name);
     }));
     view.querySelectorAll("[data-open]").forEach((button) => button.addEventListener("click", () => openView(button.dataset.open)));
+    const nextList = view.querySelector(".hf-attention-list");
+    if (nextList) nextList.scrollTop = listScroll;
+    if (pageX || pageY) window.scrollTo(pageX, pageY);
     view.querySelector(".hf-attention-list")?.addEventListener("click", (event) => {
       const button = event.target.closest("[data-attention]");
       if (!button) return;
@@ -434,8 +454,8 @@
       }
       if (activityResponse.ok) {
         const payload = await activityResponse.json();
-        next.vlm_events = payload.vlm_events || [];
-        next.activity_events = payload.activity_events || [];
+        next.vlm_events = mergeById(payload.vlm_events, current.vlm_events);
+        next.activity_events = mergeById(payload.activity_events, current.activity_events);
       }
       state.summary = next;
     } catch (error) {}
@@ -451,8 +471,11 @@
 
   window.refreshHomeFrame = (summary) => {
     if (summary) {
-      if (!Array.isArray(summary.vlm_events) && Array.isArray(state.summary?.vlm_events)) {
-        summary.vlm_events = state.summary.vlm_events;
+      const previous = state.summary || {};
+      summary.vlm_events = mergeById(summary.vlm_events, previous.vlm_events);
+      summary.activity_events = mergeById(summary.activity_events, previous.activity_events);
+      if ((!Array.isArray(summary.devices) || !summary.devices.length) && Array.isArray(previous.devices) && previous.devices.length) {
+        summary.devices = previous.devices;
       }
       state.summary = summary;
     }
@@ -471,8 +494,14 @@
         state.notice = "";
         localStorage.removeItem(DELAY_KEY);
         localStorage.removeItem(DELAY_NOTICE_KEY);
+        render();
+        return;
       }
-      render();
+      const label = root()?.querySelector(".hf-status small");
+      const delay = Math.max(0, Math.ceil((state.delayUntil - Date.now()) / 1000));
+      const text = state.notice.replace(/00:45/, `00:${String(delay).padStart(2, "0")}`);
+      if (label) label.textContent = text;
+      else render();
     }, 1000);
   };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
