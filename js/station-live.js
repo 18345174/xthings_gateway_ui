@@ -916,6 +916,30 @@
     }
   }
 
+  function snapshotSrc(device) {
+    const current = document.querySelector(`#deviceGrid [data-live-snapshot="${CSS.escape(device.primary_entity_id || "")}"]`);
+    const base = current ? String(current.src || "").split("?")[0] : "";
+    if (base && device.snapshot_url && base.endsWith(device.snapshot_url)) return current.src;
+    return `${device.snapshot_url}?t=${Date.now()}`;
+  }
+
+  function syncCardControls(summary) {
+    (summary.devices || []).forEach((device) => {
+      if (device.kind === "camera") return;
+      const card = document.querySelector(`#deviceGrid [data-zwave-device="${CSS.escape(device.id)}"]`);
+      const control = cardControl(device);
+      const button = card?.querySelector("[data-card-command]");
+      if (!card || !control || !button) return;
+      button.classList.toggle("is-on", Boolean(control.on));
+      button.classList.toggle("is-loading", Boolean(control.loading));
+      button.disabled = Boolean(control.disabled);
+      button.dataset.cardCommand = control.command;
+      button.setAttribute("aria-label", control.aria);
+      const label = card.querySelector(".device-card-action span");
+      if (label) label.textContent = control.label;
+    });
+  }
+
   function renderDevices(summary) {
     const grid = document.querySelector("#deviceGrid");
     if (!grid) return;
@@ -936,7 +960,8 @@
       if (badge) badge.textContent = String(count);
     });
     const catalogAreas = (window.stationDeviceCatalog || []).map((device) => `${device.id}:${device.area}`).join(",");
-    const signature = `${pendingSwitch?.id || ""}:${pendingSwitch?.state || ""}:${pendingLock?.id || ""}:${pendingLock?.state || ""}|${summary.devices.map((device) => `${device.id}:${device.online}:${device.area}:${device.status_label || ""}:${device.lock_state || ""}:${device.switch_state || ""}:${device.battery ?? ""}:${cardSensorFacts(device).join("/")}:${(device.log || []).slice(-1)[0]?.time || ""}`).join(",")}|${(summary.areas || []).join("|")}|${catalogAreas}`;
+    const signature = `${summary.devices.map((device) => `${device.id}:${device.online}:${device.area}:${device.status_label || ""}:${device.battery ?? ""}:${cardSensorFacts(device).join("/")}:${(device.log || []).slice(-1)[0]?.time || ""}`).join(",")}|${(summary.areas || []).join("|")}|${catalogAreas}`;
+    syncCardControls(summary);
     if (grid.dataset.signature === signature) return;
     grid.dataset.signature = signature;
     const catalogMarkup = window.stationCatalogMarkup?.() || "";
@@ -944,9 +969,9 @@
       if (device.kind === "camera") {
         return `
           <article class="device-card poc-camera-card" data-device-id="${escapeHtml(device.id)}" data-live-camera="${escapeHtml(device.primary_entity_id)}" data-area="${escapeHtml(device.area)}" data-protocol="${escapeHtml(device.protocol)}" data-search="${escapeHtml(`${device.name} ${device.protocol} ${device.area}`.toLowerCase())}">
-            <img class="live-camera-thumb" src="${escapeHtml(device.snapshot_url)}?t=${Date.now()}" alt="${escapeHtml(device.name)} snapshot" data-live-snapshot="${escapeHtml(device.primary_entity_id)}" />
+            <img class="live-camera-thumb" src="${escapeHtml(snapshotSrc(device))}" alt="${escapeHtml(device.name)} snapshot" data-live-snapshot="${escapeHtml(device.primary_entity_id)}" />
             <div class="device-card-top list-only"><div class="device-thumb camera-list-thumb" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 7.5 10.2 6h3.6L15 7.5h2.2A1.8 1.8 0 0 1 19 9.3v7.4a1.8 1.8 0 0 1-1.8 1.8H6.8A1.8 1.8 0 0 1 5 16.7V9.3A1.8 1.8 0 0 1 6.8 7.5H9Z"/><circle cx="12" cy="12.6" r="2.5"/></svg></div><span class="device-status ${device.online ? "online" : "standby"}"><i></i>${device.online ? "Online" : "Offline"}</span></div>
-            <div class="list-only list-camera-name"><img class="list-camera-shot" src="${escapeHtml(device.snapshot_url)}?t=${Date.now()}" alt="" data-live-snapshot="${escapeHtml(device.primary_entity_id)}" /><h3>${escapeHtml(device.name)}</h3></div>
+            <div class="list-only list-camera-name"><img class="list-camera-shot" src="${escapeHtml(snapshotSrc(device))}" alt="" data-live-snapshot="${escapeHtml(device.primary_entity_id)}" /><h3>${escapeHtml(device.name)}</h3></div>
             <p class="list-only">${escapeHtml(device.area)} · Camera</p>
              <strong class="list-only list-camera-resolution">${escapeHtml(device.resolution || device.transport || "Stream")}</strong>
             <div class="list-only list-camera-live"><button class="mini-button" data-camera-live type="button">Live</button></div>
