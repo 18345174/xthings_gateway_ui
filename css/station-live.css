@@ -5516,6 +5516,45 @@ body:has(#view-activity.active) .content {
   min-height: 0;
 }
 
+#view-activity .analysis-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+#view-activity .analysis-count,
+#view-activity .analysis-risk {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+#view-activity .analysis-count {
+  background: var(--surface-muted);
+  color: var(--muted);
+}
+
+#view-activity .analysis-risk.is-high {
+  background: #d92d20;
+  color: #fff;
+}
+
+#view-activity .analysis-risk.is-medium {
+  background: #e07a12;
+  color: #fff;
+}
+
+#view-activity .analysis-risk.is-low {
+  background: #178a45;
+  color: #fff;
+}
+
 #view-activity .stream-day {
   position: sticky;
   top: 0;

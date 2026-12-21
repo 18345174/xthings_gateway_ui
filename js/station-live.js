@@ -1153,10 +1153,31 @@
     };
   }
 
+  function vlmAnalysisView(event) {
+    const raw = String(event.behavior || "").replace(/\s+/g, " ").trim();
+    const riskInText = raw.match(/Risk level:\s*(High|Medium|Low)\b/i);
+    const behaviorMatch = raw.match(/Human behavior:\s*(.*?)(?:\s+\d+\.\s*Risk level:|$)/i);
+    let body = behaviorMatch ? behaviorMatch[1].trim() : raw
+      .replace(/^\d+\.\s*Confirmed number of people:\s*\d+\s*/i, "")
+      .replace(/\s*\d+\.\s*Risk level:\s*(High|Medium|Low)\s*$/i, "")
+      .replace(/^\d+\.\s*Human behavior:\s*/i, "")
+      .trim();
+    if (!body) body = "Analyzed";
+    const reason = String(event.risk_reason || "").trim();
+    const stored = String(event.risk_level || "none").toLowerCase();
+    const named = riskInText?.[1] || (/^(High|Medium|Low)$/i.test(reason) ? reason : "");
+    const riskLabel = named
+      ? named.charAt(0).toUpperCase() + named.slice(1).toLowerCase()
+      : stored === "high" ? "High" : stored === "low" ? "Medium" : "Low";
+    const people = Number(event.people);
+    return { body, people: Number.isFinite(people) ? people : 0, riskLabel };
+  }
+
   function activityFeedItems(summary) {
     const deviceItems = (summary.activity_events || []).map(activityPresentation);
     const vlmItems = (summary.vlm_events || []).map((event) => {
       const level = event.risk_level || "none";
+      const analysis = vlmAnalysisView(event);
       return {
         created_at: event.created_at,
         type: "Cameras",
@@ -1166,9 +1187,10 @@
         severity: level,
         source: event.camera || "Camera",
         id: event.id,
-        title: event.behavior || "Analyzed",
-        detail: `${event.people ?? 0} people · ${event.risk_reason || level}`,
-        search: [event.camera, event.behavior, event.risk_reason, level].filter(Boolean).join(" "),
+        title: analysis.body,
+        detail: "",
+        analysis,
+        search: [event.camera, analysis.body, analysis.riskLabel, String(analysis.people)].filter(Boolean).join(" "),
         snapshotUrl: event.snapshot_url,
       };
     });
@@ -1197,7 +1219,7 @@
             <div class="stream-event-body">
               <div class="stream-event-heading"><span class="event-type-badge ${escapeHtml(event.badge)}">${escapeHtml(event.label)}</span><span class="event-source">${escapeHtml(event.source)}</span></div>
               <h3>${escapeHtml(event.title)}</h3>
-              ${event.detail ? `<p>${escapeHtml(event.detail)}</p>` : ""}
+              ${event.analysis ? `<div class="analysis-meta"><span class="analysis-count">${event.analysis.people} ${event.analysis.people === 1 ? "person" : "people"}</span><span class="analysis-risk is-${escapeHtml(event.analysis.riskLabel.toLowerCase())}" style="background:${{ High: "#d92d20", Medium: "#e07a12", Low: "#178a45" }[event.analysis.riskLabel] || "#178a45"};color:#fff">${escapeHtml(event.analysis.riskLabel)}</span></div>` : (event.detail ? `<p>${escapeHtml(event.detail)}</p>` : "")}
               ${event.snapshotUrl ? `<button type="button" class="stream-event-shot-button" data-activity-shot="${escapeHtml(event.snapshotUrl)}" aria-label="Enlarge camera frame"><img class="stream-event-shot" src="${escapeHtml(event.snapshotUrl)}" alt="Analyzed camera frame" /></button>` : ""}
             </div>
           </article>`;
