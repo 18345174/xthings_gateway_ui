@@ -596,7 +596,34 @@
   function bindAutomationExamples() {
     const root = document.getElementById("view-automations");
     const editor = document.getElementById("automationEditor");
-    if (!root || !editor || root.dataset.examplesBound === "true") return;
+    if (!root || root.dataset.examplesBound === "true") return;
+    if (root.querySelector(".af-page")) {
+      root.dataset.examplesBound = "true";
+      const applyFilter = (state) => {
+        root.querySelectorAll(".af-rule").forEach((row) => {
+          row.hidden = state !== "all" && row.dataset.automationState !== state;
+        });
+      };
+      root.querySelectorAll("[data-automation-filter]").forEach((button) => {
+        button.addEventListener("click", () => {
+          root.querySelectorAll("[data-automation-filter]").forEach((item) => item.classList.toggle("selected", item === button));
+          applyFilter(button.dataset.automationFilter);
+        });
+      });
+      root.querySelectorAll(".af-rule .switch").forEach((control) => {
+        control.addEventListener("click", (event) => event.stopPropagation());
+      });
+      root.querySelectorAll(".af-rule .switch input").forEach((input) => {
+        input.addEventListener("change", () => {
+          const row = input.closest(".af-rule");
+          if (!row) return;
+          row.dataset.automationState = input.checked ? "active" : "paused";
+          applyFilter(root.querySelector("[data-automation-filter].selected")?.dataset.automationFilter || "all");
+        });
+      });
+      return;
+    }
+    if (!editor) return;
     root.dataset.examplesBound = "true";
     let editingRow = null;
     let deletingRow = null;

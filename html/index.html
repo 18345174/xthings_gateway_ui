@@ -231,42 +231,87 @@
           </section>
 
           <section class="view" id="view-automations">
-            <div class="automation-browser">
-            <div class="page-heading page-title-heading"><h1>Automations</h1></div>
-            <div class="segmented automation-filters" role="tablist" aria-label="Automation state">
-              <button class="selected" type="button" data-automation-filter="all">All</button>
-              <button type="button" data-automation-filter="active">Active</button>
-              <button type="button" data-automation-filter="paused">Paused</button>
-            </div>
-            <div class="automation-layout">
-              <div class="automation-list">
-              <article class="automation-card automation-row" data-automation-state="active" data-icon="moon" data-when-type="time" data-when-time="22:30" data-when-device="" data-when-state="" data-condition-type="device" data-condition-device="Bolt Z-wave FP" data-condition-state="Unlocked" data-then-type="device" data-then-device="Bolt Z-wave FP" data-then-action="Lock">
-                <div class="automation-card-top"><div class="automation-symbol purple"><i data-lucide="moon"></i></div><div><h3>Lock the door at night</h3></div></div>
-                <div class="rule-flow"><span class="flow-label">WHEN</span><span class="rule-token">22:30</span><span class="flow-arrow">→</span><span class="rule-token">Unlocked</span><span class="flow-label">THEN</span><span class="rule-token action">Lock Bolt Z-wave FP</span></div>
-                <div class="automation-card-actions"><label class="switch"><input type="checkbox" checked aria-label="Lock the door at night" /><span></span></label></div>
-              </article>
-              <article class="automation-card automation-row" data-automation-state="active" data-icon="droplet" data-when-type="device" data-when-time="" data-when-device="水浸传感器" data-when-state="Water detected" data-condition-type="none" data-condition-device="" data-condition-state="" data-then-type="device" data-then-device="水阀" data-then-action="Turn off">
-                <div class="automation-card-top"><div class="automation-symbol blue"><i data-lucide="droplet"></i></div><div><h3>Close the valve on a leak</h3></div></div>
-                <div class="rule-flow"><span class="flow-label">WHEN</span><span class="rule-token">Water detected</span><span class="flow-arrow">→</span><span class="rule-token">水浸传感器</span><span class="flow-label">THEN</span><span class="rule-token action">Turn off 水阀</span></div>
-                <div class="automation-card-actions"><label class="switch"><input type="checkbox" checked aria-label="Close the valve on a leak" /><span></span></label></div>
-              </article>
-              <article class="automation-card automation-row" data-automation-state="paused" data-icon="bell" data-when-type="device" data-when-time="" data-when-device="震动传感器" data-when-state="Impact detected" data-condition-type="none" data-condition-device="" data-condition-state="" data-then-type="alert" data-then-device="" data-then-action="">
-                <div class="automation-card-top"><div class="automation-symbol orange"><i data-lucide="bell"></i></div><div><h3>Record an impact</h3></div></div>
-                <div class="rule-flow"><span class="flow-label">WHEN</span><span class="rule-token">Impact detected</span><span class="flow-arrow">→</span><span class="rule-token">震动传感器</span><span class="flow-label">THEN</span><span class="rule-token action">Record alert</span></div>
-                <div class="automation-card-actions"><label class="switch"><input type="checkbox" aria-label="Record an impact" /><span></span></label></div>
-              </article>
-              </div>
-              <aside class="automation-side panel">
-                <div class="panel-heading"><div><h2>Run history</h2></div></div>
-                <div class="history-list">
-                  <div><span class="history-dot success"></span><div><strong>Lock the door at night</strong><small>Locked Bolt Z-wave FP · example</small></div><time>22:30</time></div>
-                  <div><span class="history-dot warn"></span><div><strong>Record an impact</strong><small>Skipped · rule paused</small></div><time>—</time></div>
-                  <div><span class="history-dot success"></span><div><strong>Close the valve on a leak</strong><small>No leak reported · example</small></div><time>—</time></div>
+            <div class="af-page">
+              <header class="af-head">
+                <h1>Automations</h1>
+                <p>A rule. It is not a scene, and it is not the alarm state.</p>
+              </header>
+              <div class="af-grid">
+                <div class="af-list">
+                  <div class="segmented automation-filters" role="tablist" aria-label="Automation state">
+                    <button class="selected" type="button" data-automation-filter="all">All</button>
+                    <button type="button" data-automation-filter="active">Active</button>
+                    <button type="button" data-automation-filter="paused">Paused</button>
+                  </div>
+                  <article class="af-rule" data-automation-state="active">
+                    <p><span>When</span><strong>22:30 · Mon–Fri</strong></p>
+                    <p><span>If</span>Front door is unlocked</p>
+                    <p><span>Then</span><b>Lock front door</b></p>
+                    <label class="switch"><input type="checkbox" checked aria-label="Lock the door at night" /><span></span></label>
+                  </article>
+                  <article class="af-rule is-selected" data-automation-state="active">
+                    <p><span>When</span><strong>Water leak</strong></p>
+                    <p><span>If</span>Any time</p>
+                    <p><span>Then</span><b>Close water valve</b></p>
+                    <label class="switch"><input type="checkbox" checked aria-label="Close the valve on a leak" /><span></span></label>
+                  </article>
+                  <article class="af-rule" data-automation-state="active">
+                    <p><span>When</span><strong>Panel reports Away</strong></p>
+                    <p><span>If</span>After exit delay</p>
+                    <p><span>Then</span><b>Turn off lights</b></p>
+                    <label class="switch"><input type="checkbox" checked aria-label="Turn off lights when away" /><span></span></label>
+                  </article>
+                  <article class="af-rule" data-automation-state="paused">
+                    <p><span>When</span><strong>Smoke alarm</strong></p>
+                    <p><span>If</span>Even if disarmed</p>
+                    <p><span>Then</span><b>Notify</b></p>
+                    <label class="switch"><input type="checkbox" aria-label="Notify on smoke" /><span></span></label>
+                  </article>
+                  <button class="button button-primary af-create" type="button">+ Create</button>
                 </div>
-                <button class="button button-secondary button-block" type="button">View full history</button>
-              </aside>
-            </div>
-            <button class="button automation-create" type="button" data-action="Create automation">＋ Create automation</button>
+                <aside class="af-editor">
+                  <header>
+                    <h2>Editor</h2>
+                    <p>One trigger. Optional conditions. Actions in order.</p>
+                  </header>
+                  <section>
+                    <div class="af-label"><h3>When</h3><span>pick one</span></div>
+                    <div class="af-choice">
+                      <button type="button">Time</button>
+                      <button class="is-on" type="button">Device</button>
+                      <button type="button">Security state</button>
+                    </div>
+                    <div class="af-fields">
+                      <label>Device<select><option>Laundry leak sensor</option><option>Front door</option><option>Smoke alarm</option></select></label>
+                      <label>Becomes<select><option>Leak</option><option>Dry</option></select></label>
+                      <small>Also available: opened, closed, locked, motion, smoke, offline, low battery</small>
+                    </div>
+                  </section>
+                  <section>
+                    <div class="af-label"><h3>If</h3><span>optional, all must be true</span></div>
+                    <div class="af-fields">
+                      <label>Security state<select><option>Disarmed</option><option>Arm Stay</option><option>Arm Away</option><option>Any</option></select></label>
+                      <small>Add a time window, another device, or require a door to be closed.</small>
+                    </div>
+                  </section>
+                  <section>
+                    <div class="af-label"><h3>Then</h3><span>run in order</span></div>
+                    <ol class="af-actions">
+                      <li><span>1</span><small>Device</small><strong>Close laundry valve</strong></li>
+                      <li><span>2</span><small>Notify</small><strong>Needs Attention</strong></li>
+                    </ol>
+                    <button class="af-add" type="button">+ Add action</button>
+                  </section>
+                  <section class="af-note">
+                    <h3>Household actions stay with the device</h3>
+                    <p>Lock: lock or unlock. Light and switch: on or off. Thermostat: heat, cool, off, setpoint. Valve: open or close. Camera: record only. Panel: Disarm, Arm Stay, Arm Away.</p>
+                  </section>
+                  <section class="af-note af-arm">
+                    <h3>Arming rule</h3>
+                    <p>Away starts only after the panel reports Away. An open door keeps the current state. Failure shows on the security card.</p>
+                  </section>
+                </aside>
+              </div>
             </div>
           </section>
 
