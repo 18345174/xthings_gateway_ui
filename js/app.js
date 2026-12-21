@@ -1671,7 +1671,7 @@ function bindDeviceWizard() {
 }
 
 function syncPageScrollLock() {
-  const locked = Boolean(document.querySelector(".modal-backdrop:not([hidden]), #hfAnalysisDialog:not([hidden])"));
+  const locked = Boolean(document.querySelector(".modal-backdrop:not([hidden]), #hfAnalysisDialog:not([hidden]), #hfSceneDialog:not([hidden])"));
   const root = document.documentElement;
   if (locked) {
     if (!root.classList.contains("hf-scroll-lock")) {

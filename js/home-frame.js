@@ -1,16 +1,16 @@
 (() => {
   const MODE_KEY = "xthings-home-frame-mode";
   const SCENE_KEY = "xthings-home-frame-scene";
+  const SCENE_ACTIONS_KEY = "xthings-home-frame-scene-actions";
   const AREA_KEY = "xthings-home-frame-area";
   const DELAY_KEY = "xthings-home-frame-delay";
   const DELAY_NOTICE_KEY = "xthings-home-frame-delay-notice";
-  const sun = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4"/></svg>`;
-  const moon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M16 3.2A8.5 8.5 0 1 0 20.8 15 7 7 0 0 1 16 3.2Z"/></svg>`;
-  const SCENES = [
-    { id: "home", name: "Home", mode: "disarmed", tag: "At home", icon: "house" },
-    { id: "away", name: "Away", mode: "away", tag: "Arms Away", icon: "shield" },
-    { id: "sleep", name: "Sleep", mode: "stay", tag: "Arms Stay", icon: "moon" },
-    { id: "wake", name: "Wake Up", mode: "disarmed", tag: "Disarms", icon: "sun" }
+  const SCENE_LIST_KEY = "xthings-home-frame-scene-list";
+  const DEFAULT_SCENES = [
+    { id: "home", name: "Home", icon: "house" },
+    { id: "away", name: "Away", icon: "shield" },
+    { id: "sleep", name: "Sleep", icon: "moon" },
+    { id: "wake", name: "Wake Up", icon: "sun" }
   ];
   const storedMode = localStorage.getItem(MODE_KEY) || "disarmed";
   const storedScene = localStorage.getItem(SCENE_KEY);
@@ -234,10 +234,245 @@
     </section>`;
   };
 
-  const sceneIcon = (scene) => scene.icon === "shield" ? shield : scene.icon === "moon" ? moon : scene.icon === "sun" ? sun : house;
+  const sceneSvg = (body) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
+  const SCENE_ICON_SVG = {
+    house: sceneSvg(`<path d="M4 11.2 12 4l8 7.2"/><path d="M7 10.5V20h10v-9.5"/>`),
+    shield: sceneSvg(`<path d="M12 3 5 6v6c0 4.2 2.8 7.2 7 8.8 4.2-1.6 7-4.6 7-8.8V6l-7-3Z"/>`),
+    moon: sceneSvg(`<path d="M16 3.2A8.5 8.5 0 1 0 20.8 15 7 7 0 0 1 16 3.2Z"/>`),
+    sun: sceneSvg(`<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4"/>`),
+    bed: sceneSvg(`<path d="M3 18V11a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v7"/><path d="M3 14h18M6 9V7a2 2 0 0 1 2-2h2v4"/>`),
+    lamp: sceneSvg(`<path d="M9 21h6M12 15v6"/><path d="M8 15h8l1-5H7l1 5Z"/><path d="M12 4v3M9.5 6.2 8 4.8M14.5 6.2 16 4.8"/>`),
+    coffee: sceneSvg(`<path d="M5 8h11v6a4 4 0 0 1-4 4H9a4 4 0 0 1-4-4V8Z"/><path d="M16 9h1.5a2.5 2.5 0 0 1 0 5H16"/><path d="M8 4c.4.8.4 1.4 0 2.2M11 4c.4.8.4 1.4 0 2.2"/>`),
+    film: sceneSvg(`<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 5v14M17 5v14M3 9h4M3 15h4M17 9h4M17 15h4"/>`),
+    music: sceneSvg(`<path d="M9 18V6l10-2v12"/><circle cx="7" cy="18" r="2"/><circle cx="17" cy="16" r="2"/>`),
+    lock: sceneSvg(`<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>`),
+    door: sceneSvg(`<path d="M6 21V5a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v16"/><path d="M4 21h16"/><path d="M15 12h.1"/>`),
+    bell: sceneSvg(`<path d="M6 16V10a6 6 0 1 1 12 0v6l1 2H5l1-2Z"/><path d="M10 19a2 2 0 0 0 4 0"/>`),
+    leaf: sceneSvg(`<path d="M5 19C13 19 19 11 19 5 13 5 5 11 5 19Z"/><path d="M8 16c2-2 4-4 7-6"/>`),
+    car: sceneSvg(`<path d="M3 16h18l-2-6H7L3 16Z"/><path d="M6 16v2M18 16v2"/><path d="M7 10l1.5-4h7L17 10"/>`),
+    meal: sceneSvg(`<path d="M6 3v7M4 3v4a2 2 0 0 0 4 0V3M6 10v11"/><path d="M16 3v8M14 5c0 2 2 3 2 6v9"/>`),
+    bath: sceneSvg(`<path d="M5 12h14v2a5 5 0 0 1-5 5H10a5 5 0 0 1-5-5v-2Z"/><path d="M7 12V7a2 2 0 0 1 2-2h1"/><path d="M6 19l-1 2M18 19l1 2"/>`),
+    book: sceneSvg(`<path d="M5 5h6a3 3 0 0 1 3 3v12H8a3 3 0 0 0-3 3V5Z"/><path d="M19 5h-6a3 3 0 0 0-3 3"/><path d="M14 20h5a3 3 0 0 1 3-3V5"/>`),
+    heart: sceneSvg(`<path d="M12 19s-6.5-3.8-6.5-8A3.5 3.5 0 0 1 12 9a3.5 3.5 0 0 1 6.5 2c0 4.2-6.5 8-6.5 8Z"/>`),
+    star: sceneSvg(`<path d="m12 3 2.4 5.2L20 9l-4 3.8.9 5.7L12 15.8 7.1 18.5 8 12.8 4 9l5.6-.8L12 3Z"/>`),
+    cloud: sceneSvg(`<path d="M7 17h10a4 4 0 0 0 .4-8 5.5 5.5 0 0 0-10.6 1.6A3.5 3.5 0 0 0 7 17Z"/>`)
+  };
+  const SCENE_ICONS = Object.keys(SCENE_ICON_SVG);
+  const sceneIcon = (scene) => SCENE_ICON_SVG[scene.icon] || SCENE_ICON_SVG.house;
+  const sceneList = () => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(SCENE_LIST_KEY) || "");
+      if (!Array.isArray(parsed) || !parsed.length) return DEFAULT_SCENES.map((item) => ({ ...item }));
+      const saved = parsed.flatMap((item) => {
+        if (!item || !item.id || !item.name) return [];
+        return [{ id: String(item.id), name: String(item.name).slice(0, 24), icon: SCENE_ICONS.includes(item.icon) ? item.icon : "house" }];
+      });
+      return saved.length ? saved : DEFAULT_SCENES.map((item) => ({ ...item }));
+    } catch (error) {
+      return DEFAULT_SCENES.map((item) => ({ ...item }));
+    }
+  };
+  const saveSceneList = (list) => localStorage.setItem(SCENE_LIST_KEY, JSON.stringify(list));
+  const sceneById = (id) => sceneList().find((item) => item.id === id);
+  const controllableDevices = () => devices().filter((device) => device.control_type === "switch" || device.control_type === "lock");
+  const actionAllowed = (device, action) => device?.control_type === "switch" ? action === "on" || action === "off" : device?.control_type === "lock" ? action === "lock" || action === "unlock" : false;
+  const actionLabel = (action) => ({ on: "Turn on", off: "Turn off", lock: "Lock", unlock: "Unlock" }[action] || action);
+  const loadSceneActions = () => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(SCENE_ACTIONS_KEY) || "{}");
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch (error) {
+      return {};
+    }
+  };
+  const sceneActions = (id) => {
+    const saved = loadSceneActions()[id];
+    if (!Array.isArray(saved)) return [];
+    const known = new Map(controllableDevices().map((device) => [device.id, device]));
+    return saved.filter((item) => actionAllowed(known.get(item.deviceId), item.action));
+  };
+  const sceneStatus = (scene) => {
+    const count = sceneActions(scene.id).length;
+    return count ? `${count} device${count === 1 ? "" : "s"}` : "Not set";
+  };
+  const saveSceneActions = (id, actions) => {
+    const all = loadSceneActions();
+    all[id] = actions;
+    localStorage.setItem(SCENE_ACTIONS_KEY, JSON.stringify(all));
+  };
+  const sendDeviceAction = async (device, action) => {
+    const route = device.control_type === "lock" ? "lock" : "switch";
+    const response = await fetch(`/api/station/zwave/node/${device.node_id}/${route}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      cache: "no-store",
+      body: JSON.stringify({ action })
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok || payload.accepted === false) throw new Error(payload.error || payload.message || "Command failed");
+  };
+  const runScene = async (scene) => {
+    const actions = sceneActions(scene.id);
+    const known = new Map(controllableDevices().map((device) => [device.id, device]));
+    let sent = 0;
+    let failed = 0;
+    await Promise.all(actions.map(async (item) => {
+      const device = known.get(item.deviceId);
+      if (!device?.node_id) {
+        failed += 1;
+        return;
+      }
+      try {
+        await sendDeviceAction(device, item.action);
+        sent += 1;
+      } catch (error) {
+        failed += 1;
+      }
+    }));
+    const toast = document.getElementById("toast");
+    const message = failed ? `${scene.name}: ${sent} sent, ${failed} failed` : `${scene.name}: ${sent} action${sent === 1 ? "" : "s"} sent`;
+    if (toast) {
+      toast.textContent = message;
+      toast.classList.add("show");
+      window.clearTimeout(runScene.timer);
+      runScene.timer = window.setTimeout(() => toast.classList.remove("show"), 3200);
+    }
+    refresh();
+  };
+  let sceneDraft = [];
+  let sceneMeta = { id: "", name: "", icon: "house" };
+  let sceneIconsOpen = false;
+  const defaultAction = (device) => device.control_type === "lock" ? "lock" : "on";
+  const actionChoices = (device) => device.control_type === "lock" ? [["lock", "Lock"], ["unlock", "Unlock"]] : [["on", "Turn on"], ["off", "Turn off"]];
+  const sceneDevice = (id) => controllableDevices().find((device) => device.id === id);
+  const paintSceneEditor = () => {
+    const box = document.getElementById("hfSceneDialog");
+    if (!box) return;
+    const known = sceneDraft.flatMap((item) => {
+      const device = sceneDevice(item.deviceId);
+      return device && actionAllowed(device, item.action) ? [{ ...item, device }] : [];
+    });
+    sceneDraft = known.map(({ deviceId, action }) => ({ deviceId, action }));
+    const list = box.querySelector("[data-scene-devices]");
+    list.innerHTML = known.length
+      ? known.map(({ device, action }) => `<article class="hf-scene-device"><div><b>${escapeHtml(device.name || "Device")}</b><small>${escapeHtml(device.area || device.control_type)}</small></div><div class="hf-scene-choices">${actionChoices(device).map(([value, label]) => `<button type="button" data-scene-action="${value}" data-scene-target="${escapeHtml(device.id)}" class="${value === action ? "is-on" : ""}">${label}</button>`).join("")}</div><button class="hf-scene-remove" type="button" data-scene-remove="${escapeHtml(device.id)}" aria-label="Remove ${escapeHtml(device.name || "device")}">×</button></article>`).join("")
+      : `<p class="hf-scene-none">${controllableDevices().length ? "No devices yet." : "No switches or locks are available."}</p>`;
+    const used = new Set(sceneDraft.map((item) => item.deviceId));
+    const available = controllableDevices().filter((device) => !used.has(device.id)).sort((left, right) => String(left.name || "").localeCompare(String(right.name || "")));
+    box.querySelector("[data-scene-picker]").innerHTML = available.length
+      ? available.map((device) => `<button type="button" data-scene-pick="${escapeHtml(device.id)}"><b>${escapeHtml(device.name || "Device")}</b><small>${escapeHtml([device.area, device.control_type === "lock" ? "Lock" : "Switch"].filter(Boolean).join(" · "))}</small></button>`).join("")
+      : `<p class="hf-scene-none">${controllableDevices().length ? "Every available device is already added." : "No switches or locks are available."}</p>`;
+    box.querySelector("[data-scene-add]").hidden = !available.length;
+    box.querySelector("[data-scene-current]").innerHTML = sceneIcon({ icon: sceneMeta.icon });
+    box.querySelector("[data-scene-current]").setAttribute("aria-expanded", sceneIconsOpen ? "true" : "false");
+    const icons = box.querySelector("[data-scene-icons]");
+    icons.classList.toggle("is-open", sceneIconsOpen);
+    icons.innerHTML = sceneIconsOpen
+      ? SCENE_ICONS.map((icon) => `<button type="button" data-scene-icon="${icon}" class="${sceneMeta.icon === icon ? "is-on" : ""}" aria-label="${icon}">${sceneIcon({ icon })}</button>`).join("")
+      : "";
+  };
+  const showScenePane = (name) => {
+    const box = document.getElementById("hfSceneDialog");
+    if (!box) return;
+    box.querySelector("[data-scene-pane='edit']").hidden = name !== "edit";
+    box.querySelector("[data-scene-pane='pick']").hidden = name !== "pick";
+  };
+  const sceneDialog = () => {
+    let box = document.getElementById("hfSceneDialog");
+    if (box) return box;
+    box = document.createElement("div");
+    box.id = "hfSceneDialog";
+    box.className = "hf-dialog";
+    box.hidden = true;
+    box.innerHTML = `<form class="hf-dialog-card hf-scene-dialog" role="dialog" aria-modal="true" aria-labelledby="hfSceneTitle"><button class="hf-dialog-close" type="button" data-dialog-close aria-label="Close">×</button><section data-scene-pane="edit"><div class="hf-scene-editor"><h2 id="hfSceneTitle">Edit scene</h2><div class="hf-scene-identity"><button class="hf-scene-current" type="button" data-scene-current data-scene-icon-toggle aria-label="Change icon"></button><label class="hf-scene-name">Name<input data-scene-name maxlength="24" autocomplete="off" placeholder="Scene name"></label></div><div class="hf-scene-icons" data-scene-icons></div><p>These devices run when the scene is tapped.</p><div data-scene-devices></div><button class="hf-scene-add" type="button" data-scene-add><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add device</button><div class="hf-scene-editor-actions"><button type="button" data-dialog-close>Cancel</button><button type="submit">Save</button></div></div></section><section data-scene-pane="pick" hidden><div class="hf-scene-editor"><button class="hf-scene-back" type="button" data-scene-back>Back</button><h2>Add device</h2><p>Choose one device to add.</p><div class="hf-scene-picker" data-scene-picker></div></div></section></form>`;
+    const close = () => {
+      if (box.hidden) return;
+      box.hidden = true;
+      window.syncPageScrollLock?.();
+    };
+    box.addEventListener("click", (event) => {
+      if (event.target === box || event.target.closest("[data-dialog-close]")) {
+        close();
+        return;
+      }
+      if (event.target.closest("[data-scene-add]")) {
+        showScenePane("pick");
+        return;
+      }
+      if (event.target.closest("[data-scene-back]")) {
+        showScenePane("edit");
+        return;
+      }
+      const pick = event.target.closest("[data-scene-pick]");
+      if (pick) {
+        const device = sceneDevice(pick.dataset.scenePick);
+        if (device && !sceneDraft.some((item) => item.deviceId === device.id)) sceneDraft.push({ deviceId: device.id, action: defaultAction(device) });
+        paintSceneEditor();
+        showScenePane("edit");
+        return;
+      }
+      const remove = event.target.closest("[data-scene-remove]");
+      if (remove) {
+        sceneDraft = sceneDraft.filter((item) => item.deviceId !== remove.dataset.sceneRemove);
+        paintSceneEditor();
+        return;
+      }
+      const choice = event.target.closest("[data-scene-action]");
+      if (choice) {
+        sceneDraft = sceneDraft.map((item) => item.deviceId === choice.dataset.sceneTarget ? { ...item, action: choice.dataset.sceneAction } : item);
+        paintSceneEditor();
+        return;
+      }
+      if (event.target.closest("[data-scene-icon-toggle]")) {
+        sceneIconsOpen = true;
+        paintSceneEditor();
+        return;
+      }
+      const icon = event.target.closest("[data-scene-icon]");
+      if (icon) {
+        sceneMeta.icon = icon.dataset.sceneIcon;
+        sceneIconsOpen = false;
+        paintSceneEditor();
+      }
+    });
+    box.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (!sceneMeta.id) return;
+      const name = box.querySelector("[data-scene-name]").value.trim().slice(0, 24) || "Scene";
+      const current = sceneList();
+      const next = { id: sceneMeta.id, name, icon: SCENE_ICONS.includes(sceneMeta.icon) ? sceneMeta.icon : "house" };
+      const index = current.findIndex((item) => item.id === next.id);
+      if (index >= 0) current[index] = next;
+      else current.push(next);
+      saveSceneList(current);
+      saveSceneActions(next.id, sceneDraft);
+      close();
+      render();
+    });
+    box.addEventListener("wheel", (event) => {
+      const card = box.querySelector(".hf-dialog-card");
+      const canScroll = card && card.contains(event.target) && card.scrollHeight > card.clientHeight + 1;
+      if (!canScroll) event.preventDefault();
+    }, { passive: false });
+    document.body.append(box);
+    return box;
+  };
+  const openSceneEditor = (scene) => {
+    const box = sceneDialog();
+    sceneMeta = { id: scene.id, name: scene.name, icon: scene.icon || "house" };
+    sceneIconsOpen = false;
+    sceneDraft = sceneActions(scene.id).map((item) => ({ deviceId: item.deviceId, action: item.action }));
+    box.dataset.scene = scene.id;
+    box.querySelector("[data-scene-name]").value = scene.name;
+    paintSceneEditor();
+    showScenePane("edit");
+    const wasHidden = box.hidden;
+    box.hidden = false;
+    if (wasHidden) window.syncPageScrollLock?.();
+  };
   const sceneCard = () => `<section class="hf-card hf-scenes">
-    <div class="hf-card-title"><h2>Scenes</h2></div>
-    <div class="hf-scene-row" role="group" aria-label="Scenes">${SCENES.map((scene) => `<button class="hf-scene is-${scene.id}${state.scene === scene.id ? " is-on" : ""}" type="button" data-scene="${scene.id}" aria-pressed="${state.scene === scene.id ? "true" : "false"}"><span class="hf-scene-ico" aria-hidden="true">${sceneIcon(scene)}</span><span class="hf-scene-copy"><b>${escapeHtml(scene.name)}</b><i>${escapeHtml(scene.tag)}</i></span></button>`).join("")}</div>
+    <div class="hf-card-title"><h2>Scenes</h2><button class="hf-scene-create" type="button" data-scene-create aria-label="Add scene"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button></div>
+    <div class="hf-scene-row" role="group" aria-label="Scenes">${sceneList().map((scene) => `<div class="hf-scene"><button class="hf-scene-main" type="button" data-scene="${escapeHtml(scene.id)}"><span class="hf-scene-ico" aria-hidden="true">${sceneIcon(scene)}</span><span class="hf-scene-copy"><b>${escapeHtml(scene.name)}</b><i>${escapeHtml(sceneStatus(scene))}</i></span></button><button class="hf-scene-edit" type="button" data-scene-edit="${escapeHtml(scene.id)}" aria-label="Edit ${escapeHtml(scene.name)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/></svg></button></div>`).join("")}</div>
   </section>`;
 
   const activityCard = () => {
@@ -475,9 +710,16 @@
       ${floor()}
     </div>`;
     view.querySelectorAll("[data-mode]").forEach((button) => button.addEventListener("click", () => setMode(button.dataset.mode)));
+    view.querySelector("[data-scene-create]")?.addEventListener("click", () => openSceneEditor({ id: `scene-${Date.now().toString(36)}`, name: "", icon: "house" }));
     view.querySelectorAll("[data-scene]").forEach((button) => button.addEventListener("click", () => {
-      const scene = SCENES.find((item) => item.id === button.dataset.scene);
-      if (scene) setMode(scene.mode, scene.name);
+      const scene = sceneById(button.dataset.scene);
+      if (!scene) return;
+      if (!sceneActions(scene.id).length) openSceneEditor(scene);
+      else runScene(scene);
+    }));
+    view.querySelectorAll("[data-scene-edit]").forEach((button) => button.addEventListener("click", () => {
+      const scene = sceneById(button.dataset.sceneEdit);
+      if (scene) openSceneEditor(scene);
     }));
     view.querySelectorAll("[data-open]").forEach((button) => button.addEventListener("click", () => openView(button.dataset.open)));
     const nextList = view.querySelector(".hf-attention-list");
