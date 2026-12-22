@@ -1978,12 +1978,15 @@ def activity_events(devices: list[dict], limit: int = 100) -> list[dict]:
         if isinstance(device.get("node_id"), int)
     }
     try:
-        rows = station_store.recent_activity(list(by_node), limit=limit)
+        rows = station_store.recent_activity([*by_node, 0], limit=limit)
     except OSError:
         return []
     merged = []
     for entry in rows:
-        device = by_node.get(entry.get("node_id"))
+        if entry.get("node_id") == 0:
+            device = {"id": "station", "name": "Station", "area": "", "control_type": "station"}
+        else:
+            device = by_node.get(entry.get("node_id"))
         if not device:
             continue
         merged.append(
@@ -3945,6 +3948,13 @@ class Handler(SimpleHTTPRequestHandler):
                 self.log_error("page failed: %s", error)
                 self.send_error_json(503, "Station page unavailable")
             return
+        if path == "/api/station/automations":
+            try:
+                self.send_json({"automations": station_store.read_automations()})
+            except OSError as error:
+                self.log_error("automations read failed: %s", error)
+                self.send_error_json(HTTPStatus.BAD_GATEWAY, "Automations could not be read")
+            return
         if path == "/api/station/summary":
             try:
                 self.send_json(summary())
@@ -4030,12 +4040,12 @@ class Handler(SimpleHTTPRequestHandler):
             return
         super().do_GET()
 
-    def read_json_body(self) -> dict:
+    def read_json_body(self, limit: int = 16_384) -> dict:
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError as error:
             raise ValueError("Invalid request length") from error
-        if length < 0 or length > 16_384:
+        if length < 0 or length > limit:
             raise ValueError("Request body is too large")
         body = self.rfile.read(length) if length else b"{}"
         payload = json.loads(body)
@@ -4046,9 +4056,21 @@ class Handler(SimpleHTTPRequestHandler):
     def do_POST(self) -> None:
         path = urllib.parse.urlsplit(self.path).path
         try:
-            payload = self.read_json_body()
+            limit = 262_144 if path == "/api/station/automations" else 16_384
+            payload = self.read_json_body(limit)
         except (ValueError, json.JSONDecodeError) as error:
             self.send_error_json(HTTPStatus.BAD_REQUEST, str(error))
+            return
+        if path == "/api/station/automations":
+            try:
+                saved = station_store.replace_automations(payload.get("automations"))
+            except ValueError as error:
+                self.send_error_json(HTTPStatus.BAD_REQUEST, str(error))
+            except OSError as error:
+                self.log_error("automations write failed: %s", error)
+                self.send_error_json(HTTPStatus.BAD_GATEWAY, "Automations could not be saved")
+            else:
+                self.send_json({"automations": saved})
             return
         if path == "/api/station/activity/vlm":
             try:
@@ -4444,9 +4466,482 @@ class Handler(SimpleHTTPRequestHandler):
         self.wfile.write(body)
 
 
+def _automation_delay(action: dict) -> float:
+    try:
+        value = float(action.get("value") or 0)
+    except (TypeError, ValueError):
+        return 0
+    unit = str(action.get("unit") or "seconds")
+    if unit == "minutes":
+        value *= 60
+    elif unit == "hours":
+        value *= 3600
+    return max(0.0, min(value, 24 * 60 * 60))
+
+
+def _run_device_action(action: dict, devices: dict[str, dict]) -> None:
+    device = devices.get(str(action.get("device") or ""))
+    node_id = device.get("node_id") if isinstance(device, dict) else None
+    if not isinstance(node_id, int):
+        raise ValueError("Action device is not a controllable Z-Wave node")
+    command = str(action.get("command") or "")
+    if command in {"lock", "unlock"}:
+        set_zwave_lock(node_id, command == "lock")
+        return
+    if command in {"on", "off"}:
+        set_zwave_switch(node_id, command == "on")
+        return
+    if command.startswith("mode:"):
+        set_zwave_thermostat(node_id, {"action": "mode", "value": int(command.split(":", 1)[1])})
+        return
+    if command.startswith("fan:"):
+        set_zwave_thermostat(node_id, {"action": "fan_mode", "value": int(command.split(":", 1)[1])})
+        return
+    raise ValueError(f"Unsupported device command: {command}")
+
+
+def _sun_hours(moment, latitude: float, longitude: float) -> tuple[float | None, float | None]:
+    import math
+
+    day = moment.timetuple().tm_yday
+    zenith = math.radians(90.833)
+
+    def hours(rising: bool) -> float | None:
+        lng_hour = longitude / 15
+        approximate = day + ((6 if rising else 18) - lng_hour) / 24
+        anomaly = (0.9856 * approximate) - 3.289
+        true_long = anomaly + (1.916 * math.sin(math.radians(anomaly))) + (0.020 * math.sin(math.radians(2 * anomaly))) + 282.634
+        true_long %= 360
+        right_ascension = math.degrees(math.atan(0.91764 * math.tan(math.radians(true_long)))) % 360
+        right_ascension += (math.floor(true_long / 90) * 90) - (math.floor(right_ascension / 90) * 90)
+        right_ascension /= 15
+        sine_declination = 0.39782 * math.sin(math.radians(true_long))
+        cosine_declination = math.cos(math.asin(sine_declination))
+        cosine_hour = (math.cos(zenith) - (sine_declination * math.sin(math.radians(latitude)))) / (cosine_declination * math.cos(math.radians(latitude)))
+        if cosine_hour > 1 or cosine_hour < -1:
+            return None
+        hour = 360 - math.degrees(math.acos(cosine_hour)) if rising else math.degrees(math.acos(cosine_hour))
+        local_time = (hour / 15) + right_ascension - (0.06571 * approximate) - 6.622
+        return (local_time - lng_hour) % 24
+
+    return hours(True), hours(False)
+
+
+def _clock_from_hours(moment, hours: float | None):
+    from datetime import timedelta
+
+    if hours is None:
+        return None
+    midnight = moment.replace(hour=0, minute=0, second=0, microsecond=0)
+    return midnight + timedelta(hours=hours)
+
+
+_AUTOMATION_PLACE = None
+
+
+def automation_place() -> tuple[float, float]:
+    global _AUTOMATION_PLACE
+    if _AUTOMATION_PLACE is None:
+        latitude, longitude = 31.2304, 121.4737
+        try:
+            _, config, _ = _ha_view()
+            if isinstance(config.get("latitude"), (int, float)) and not isinstance(config.get("latitude"), bool):
+                latitude = float(config["latitude"])
+            if isinstance(config.get("longitude"), (int, float)) and not isinstance(config.get("longitude"), bool):
+                longitude = float(config["longitude"])
+        except Exception:
+            pass
+        _AUTOMATION_PLACE = (latitude, longitude)
+    return _AUTOMATION_PLACE
+
+
+def _sun_moments(moment):
+    from datetime import datetime, timedelta, timezone
+
+    latitude, longitude = automation_place()
+    sunrise, sunset = _sun_hours(moment, latitude, longitude)
+
+    def local(hours):
+        if hours is None:
+            return None
+        utc = datetime(moment.year, moment.month, moment.day, tzinfo=timezone.utc) + timedelta(hours=hours)
+        return utc.astimezone(moment.tzinfo)
+
+    return {"sunrise": local(sunrise), "sunset": local(sunset)}
+
+
+def _compare_number(op: object, current: float, threshold: float) -> bool:
+    if str(op) == "below":
+        return current < threshold
+    return current > threshold
+
+
+def _within_clock(moment, start_hour, start_minute, end_hour, end_minute) -> bool:
+    def minutes(hour, minute) -> int | None:
+        hour_text = str(hour or "").zfill(2) if str(hour or "").isdigit() else ""
+        minute_text = str(minute or "").zfill(2) if str(minute or "").isdigit() else ""
+        if not hour_text or not minute_text:
+            return None
+        return int(hour_text) * 60 + int(minute_text)
+
+    start = minutes(start_hour, start_minute)
+    end = minutes(end_hour, end_minute)
+    if start is None or end is None:
+        return False
+    current = moment.hour * 60 + moment.minute
+    if start <= end:
+        return start <= current <= end
+    return current >= start or current <= end
+
+
+def _condition_met(condition: dict, devices: dict[str, dict], moment, sun: dict) -> bool:
+    kind = condition.get("type")
+    device = devices.get(str(condition.get("device") or ""))
+    if kind == "device":
+        return str(condition.get("state") or "") in station_store.automation_device_states(device or {})
+    if kind == "online":
+        return bool(device and device.get("online"))
+    if kind == "numeric":
+        page = str((device or {}).get("sensor_page") or "")
+        order = {"climate": ("temperature", "humidity"), "water": ("humidity",), "power": ("power",)}.get(page, ("temperature", "humidity", "power"))
+        for reading_kind in order:
+            current = station_store.automation_reading(device or {}, reading_kind)
+            if current is None:
+                continue
+            try:
+                threshold = float(condition.get("value") or 0)
+            except (TypeError, ValueError):
+                return False
+            return _compare_number(condition.get("op"), current, threshold)
+        return False
+    if kind == "time":
+        return _within_clock(moment, condition.get("hour"), condition.get("minute"), condition.get("endHour"), condition.get("endMinute"))
+    if kind == "day":
+        days = {part for part in str(condition.get("week") or "").split(",") if part}
+        return str(moment.isoweekday()) in days
+    if kind == "sun":
+        sunrise = sun.get("sunrise")
+        sunset = sun.get("sunset")
+        if condition.get("state") == "before-sunrise":
+            return sunrise is not None and moment < sunrise
+        return sunset is not None and moment >= sunset
+    if kind == "group":
+        children = [item for item in condition.get("children") or [] if isinstance(item, dict)]
+        results = [_condition_met(item, devices, moment, sun) for item in children]
+        if condition.get("logic") == "or":
+            return any(results)
+        return all(results) if results else False
+    return False
+
+
+def _conditions_pass(config: dict, devices: dict[str, dict], moment, sun: dict) -> bool:
+    conditions = [item for item in config.get("conditions") or [] if isinstance(item, dict)]
+    if not conditions:
+        return True
+    results = [_condition_met(item, devices, moment, sun) for item in conditions]
+    logic = config.get("conditionLogic") or "and"
+    if logic == "or":
+        return any(results)
+    if logic == "not":
+        return not any(results)
+    return all(results)
+
+
+def _trigger_fired(trigger: dict, moment, devices, current_states, previous_states, current_numbers, previous_numbers, new_events, sun, seeded: bool) -> bool:
+    kind = trigger.get("type")
+    if kind == "time":
+        return station_store._clock_matches(trigger, moment)
+    if kind == "schedule":
+        return station_store._schedule_matches(trigger, moment)
+    if kind == "sun":
+        target = sun.get("sunrise") if trigger.get("state") == "sunrise" else sun.get("sunset")
+        return target is not None and target.hour == moment.hour and target.minute == moment.minute
+    if kind == "event":
+        code = str(trigger.get("text") or "")
+        return any(station_store.automation_event_code(entry) == code for entry in new_events)
+    device_id = str(trigger.get("device") or "")
+    if kind in {"device", "sensor", "contact"}:
+        if not seeded:
+            return False
+        wanted = str(trigger.get("state") or "")
+        return wanted in current_states.get(device_id, set()) and wanted not in previous_states.get(device_id, set())
+    if kind in {"temperature", "humidity", "power"}:
+        if not seeded:
+            return False
+        current = current_numbers.get((device_id, kind))
+        if current is None:
+            return False
+        try:
+            threshold = float(trigger.get("value") or 0)
+        except (TypeError, ValueError):
+            return False
+        now_true = _compare_number(trigger.get("op"), current, threshold)
+        previous = previous_numbers.get((device_id, kind))
+        before = False if previous is None else _compare_number(trigger.get("op"), previous, threshold)
+        return now_true and not before
+    return False
+
+
+_AUTOMATION_MEMORY = {"seeded": False, "states": {}, "numbers": {}, "events": set(), "hits": {}}
+
+
+def _execute_automation(rule: dict, devices: dict[str, dict], depth: int = 0) -> None:
+    if depth > 3:
+        return
+    actions = (rule.get("config") or {}).get("actions") or []
+    _run_action_list([item for item in actions if isinstance(item, dict)], rule, devices, depth)
+
+
+def _run_action_list(actions: list[dict], rule: dict, devices: dict[str, dict], depth: int) -> None:
+    index = 0
+    while index < len(actions):
+        action = actions[index]
+        kind = action.get("type")
+        try:
+            if kind == "repeat":
+                try:
+                    times = int(float(action.get("value") or 1))
+                except (TypeError, ValueError):
+                    times = 1
+                times = max(1, min(times, 20))
+                for _ in range(times):
+                    _run_action_list(actions[index + 1:], rule, devices, depth)
+                return
+            if kind == "delay":
+                time.sleep(_automation_delay(action))
+            elif kind == "device":
+                _run_device_action(action, devices)
+            elif kind == "scene":
+                for command in action.get("commands") or []:
+                    if isinstance(command, dict):
+                        _run_device_action({"device": command.get("device"), "command": command.get("command")}, devices)
+            elif kind == "notify":
+                station_store.append_activity(0, "notice", str(action.get("text") or rule.get("name") or "Automation"), "Automation")
+            elif kind == "wait":
+                _wait_for_state(action, devices)
+            elif kind == "branch":
+                wanted = str(action.get("state") or "")
+                current = station_store.automation_device_states(devices.get(str(action.get("device") or "")) or {})
+                if wanted and wanted in current:
+                    _run_device_action({"device": action.get("device2"), "command": action.get("command")}, devices)
+                else:
+                    _run_device_action({"device": action.get("device3"), "command": action.get("command2")}, devices)
+            elif kind == "parallel":
+                errors: list[Exception] = []
+
+                def run_one(device_id, command) -> None:
+                    try:
+                        _run_device_action({"device": device_id, "command": command}, devices)
+                    except Exception as error:
+                        errors.append(error)
+
+                first = threading.Thread(target=run_one, args=(action.get("device"), action.get("command")))
+                second = threading.Thread(target=run_one, args=(action.get("device2"), action.get("command2")))
+                first.start()
+                second.start()
+                first.join()
+                second.join()
+                if errors:
+                    raise errors[0]
+            elif kind == "automation":
+                _run_named_automation(action, rule, devices, depth)
+            elif kind == "variable":
+                station_store.set_automation_variable(str(action.get("text") or ""), str(action.get("state") or ""))
+            elif kind == "webhook":
+                _post_webhook(rule, str(action.get("text") or ""))
+            else:
+                print(f"automation {rule.get('id')} skipped unsupported action {kind}", flush=True)
+        except Exception as error:
+            print(f"automation {rule.get('id')} action failed: {error}", flush=True)
+        index += 1
+
+
+def _wait_for_state(action: dict, devices: dict[str, dict]) -> None:
+    try:
+        minutes = float(action.get("value") or 2)
+    except (TypeError, ValueError):
+        minutes = 2
+    deadline = time.monotonic() + max(1.0, min(minutes, 30.0)) * 60
+    wanted = str(action.get("state") or "")
+    device_id = str(action.get("device") or "")
+    while time.monotonic() <= deadline:
+        current = devices.get(device_id) or {}
+        if wanted and wanted in station_store.automation_device_states(current):
+            return
+        time.sleep(2)
+        try:
+            refreshed = {item.get("id"): item for item in devices_page().get("devices") or [] if item.get("id")}
+        except Exception:
+            refreshed = {}
+        if device_id in refreshed:
+            devices[device_id] = refreshed[device_id]
+
+
+def _run_named_automation(action: dict, rule: dict, devices: dict[str, dict], depth: int) -> None:
+    name = str(action.get("text") or "")
+    command = str(action.get("command") or "run")
+    target = next((item for item in station_store.read_automations() if item.get("name") == name and item.get("id") != rule.get("id")), None)
+    if target is None:
+        raise ValueError(f"Automation {name or 'rule'} was not found")
+    if command == "enable":
+        station_store.set_automation_state(str(target["id"]), "active")
+        return
+    if command == "disable":
+        station_store.set_automation_state(str(target["id"]), "paused")
+        return
+    _execute_automation(target, devices, depth + 1)
+
+
+def _post_webhook(rule: dict, url: str) -> None:
+    if not url.startswith(("http://", "https://")):
+        raise ValueError("Webhook URL must start with http:// or https://")
+    body = json.dumps({"automation": rule.get("name"), "id": rule.get("id")}).encode()
+    request = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=8) as response:
+        response.read(1024)
+
+
+_AUTOMATION_RUNNING: set[str] = set()
+_AUTOMATION_GUARD = threading.Lock()
+
+
+_AUTOMATION_ZONE = None
+
+
+def _pacific_offset(utc):
+    from datetime import datetime, timedelta, timezone
+
+    def nth_sunday(year: int, month: int, index: int) -> int:
+        day = 1
+        seen = 0
+        while True:
+            if datetime(year, month, day).weekday() == 6:
+                seen += 1
+                if seen == index:
+                    return day
+            day += 1
+
+    start = datetime(utc.year, 3, nth_sunday(utc.year, 3, 2), 10, tzinfo=timezone.utc)
+    end = datetime(utc.year, 11, nth_sunday(utc.year, 11, 1), 9, tzinfo=timezone.utc)
+    return timedelta(hours=-7 if start <= utc < end else -8)
+
+
+def automation_now():
+    global _AUTOMATION_ZONE
+    from datetime import datetime, timezone
+
+    utc = datetime.now(timezone.utc)
+    zone = timezone(_pacific_offset(utc))
+    _AUTOMATION_ZONE = zone
+    return utc.astimezone(zone)
+
+
+def run_due_automations(moment: datetime | None = None) -> None:
+    moment = moment or automation_now()
+    listed = devices_page().get("devices") or []
+    devices = {item.get("id"): item for item in listed if item.get("id")}
+    events = activity_events(listed, limit=100)
+    memory = _AUTOMATION_MEMORY
+    new_events = []
+    if memory["seeded"]:
+        for entry in events:
+            event_id = entry.get("id")
+            if event_id in memory["events"]:
+                continue
+            if event_id is not None:
+                memory["events"].add(event_id)
+            new_events.append(entry)
+    else:
+        memory["events"].update(entry.get("id") for entry in events if entry.get("id") is not None)
+    current_states = {device_id: station_store.automation_device_states(device) for device_id, device in devices.items()}
+    current_numbers = {}
+    for device_id, device in devices.items():
+        for kind in ("temperature", "humidity", "power"):
+            value = station_store.automation_reading(device, kind)
+            if value is not None:
+                current_numbers[(device_id, kind)] = value
+    sun = _sun_moments(moment)
+    now_mono = time.monotonic()
+    for rule in station_store.read_automations():
+        if rule.get("state") != "active":
+            continue
+        config = rule.get("config") if isinstance(rule.get("config"), dict) else {}
+        triggers = [item for item in config.get("triggers") or [] if isinstance(item, dict)]
+        if not triggers:
+            continue
+        matched = []
+        for index, trigger in enumerate(triggers):
+            if _trigger_fired(trigger, moment, devices, current_states, memory["states"], current_numbers, memory["numbers"], new_events, sun, memory["seeded"]):
+                matched.append(index)
+                key = (rule.get("id"), index)
+                previous_hit = memory["hits"].get(key, 0)
+                if trigger.get("type") not in {"time", "schedule", "sun"} or now_mono - previous_hit >= 50:
+                    memory["hits"][key] = now_mono
+        window = 60
+        try:
+            window = max(1, int(config.get("triggerWindow") or 60))
+        except (TypeError, ValueError):
+            window = 60
+        if config.get("triggerLogic") == "and":
+            ready = all(now_mono - memory["hits"].get((rule.get("id"), index), -10**9) <= window for index in range(len(triggers)))
+        else:
+            ready = bool(matched)
+        if not ready or not _conditions_pass(config, devices, moment, sun):
+            continue
+        if config.get("triggerLogic") == "and":
+            signature = tuple(int(memory["hits"].get((rule.get("id"), index), 0)) for index in range(len(triggers)))
+            slot = f"{rule.get('id')}:and:{signature}"
+        else:
+            matched_kinds = {triggers[index].get("type") for index in matched}
+            if matched_kinds <= {"time", "schedule", "sun"}:
+                slot = f"{rule.get('id')}:{moment.strftime('%Y-%m-%dT%H:%M')}"
+            else:
+                slot = f"{rule.get('id')}:edge:{moment.strftime('%Y-%m-%dT%H:%M:%S')}"
+        rule_id = str(rule.get("id") or "")
+        mode = str(config.get("mode") or "single")
+        if not station_store.claim_automation_fire(rule_id, slot):
+            continue
+        limit = 1
+        try:
+            limit = max(1, int(config.get("limit") or 1))
+        except (TypeError, ValueError):
+            limit = 1
+        with _AUTOMATION_GUARD:
+            running = sum(1 for item in _AUTOMATION_RUNNING if item.startswith(f"{rule_id}:"))
+            if mode in {"single", "restart"} and running:
+                continue
+            if mode in {"queued", "parallel"} and running >= limit:
+                continue
+            token = f"{rule_id}:{slot}"
+            _AUTOMATION_RUNNING.add(token)
+        print(f"automation {rule.get('name') or rule_id} running", flush=True)
+        threading.Thread(target=_finish_automation, args=(rule, devices, token), name=f"automation-{rule_id[:8]}", daemon=True).start()
+    memory["states"] = current_states
+    memory["numbers"] = current_numbers
+    memory["seeded"] = True
+
+
+def _finish_automation(rule: dict, devices: dict[str, dict], token: str) -> None:
+    try:
+        _execute_automation(rule, devices)
+    finally:
+        with _AUTOMATION_GUARD:
+            _AUTOMATION_RUNNING.discard(token)
+
+
+def automation_runner() -> None:
+    while True:
+        try:
+            run_due_automations()
+        except Exception as error:
+            print(f"automation runner failed: {error}", flush=True)
+        time.sleep(15)
+
+
 def main() -> None:
     station_store.ensure_ready()
     threading.Thread(target=watch_lock_notifications, name="zwave-lock-log", daemon=True).start()
+    threading.Thread(target=automation_runner, name="automation-runner", daemon=True).start()
     threading.Thread(target=live_snapshot_loop, name="station-live-snapshot", daemon=True).start()
     threading.Thread(target=lambda: summary(live=True), name="station-store-seed", daemon=True).start()
     UI_DIR.mkdir(parents=True, exist_ok=True)

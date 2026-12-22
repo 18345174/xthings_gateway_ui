@@ -599,30 +599,655 @@
     if (!root || root.dataset.examplesBound === "true") return;
     if (root.querySelector(".af-page")) {
       root.dataset.examplesBound = "true";
-      const applyFilter = (state) => {
-        root.querySelectorAll(".af-rule").forEach((row) => {
-          row.hidden = state !== "all" && row.dataset.automationState !== state;
+      const editorPane = root.querySelector(".af-editor");
+      const dialog = root.querySelector(".af-dialog");
+      const iconPicker = editorPane.querySelector("[data-af-icon-picker]");
+      const iconTrigger = editorPane.querySelector("[data-af-icon-trigger]");
+      const TRIGGER_TYPES = [["device", "Device state"], ["sensor", "Sensor"], ["contact", "Contact"], ["temperature", "Temperature"], ["humidity", "Humidity"], ["power", "Power"], ["time", "Time"], ["schedule", "Schedule"], ["sun", "Sunrise / sunset"], ["event", "Event"]];
+      const STATION_EVENTS = [["manual-lock", "Manual lock"], ["manual-unlock", "Manual unlock"], ["rf-lock", "Remote lock"], ["rf-unlock", "Remote unlock"], ["impact", "Impact detected"], ["leak", "Water leak detected"], ["leak-clear", "Water leak cleared"], ["turned-on", "Turned on"], ["turned-off", "Turned off"]];
+      const CONDITION_TYPES = [["device", "Device state"], ["numeric", "Number"], ["time", "Time"], ["day", "Day"], ["sun", "Sun"], ["online", "Device online"], ["group", "Group"]];
+      const CHILD_TYPES = CONDITION_TYPES.filter(([value]) => value !== "group");
+      const ACTION_TYPES = [["device", "Device"], ["scene", "Scene"], ["notify", "Notification"], ["delay", "Delay"], ["wait", "Wait"], ["repeat", "Repeat"], ["branch", "If / else"], ["parallel", "Parallel"], ["automation", "Automation"], ["variable", "Variable"], ["webhook", "Webhook"]];
+      const WEEK = [["1", "Mon"], ["2", "Tue"], ["3", "Wed"], ["4", "Thu"], ["5", "Fri"], ["6", "Sat"], ["7", "Sun"]];
+      const pad = (value) => String(value).padStart(2, "0");
+      const hours = Array.from({ length: 24 }, (_, index) => pad(index));
+      const minutes = Array.from({ length: 60 }, (_, index) => pad(index));
+      const liveDevices = () => (state.summary?.devices || []).filter((device) => device && device.id && device.name && device.kind !== "camera");
+      const ensureLiveDevices = async () => {
+        if (liveDevices().length) return liveDevices();
+        try {
+          const payload = await api("/api/station/devices");
+          const devices = Array.isArray(payload?.devices) ? payload.devices : [];
+          if (devices.length) {
+            if (!state.summary) state.summary = {};
+            state.summary.devices = devices;
+            if (payload.areas) state.summary.areas = payload.areas;
+          }
+        } catch (error) {
+          console.error(error);
+        }
+        return liveDevices();
+      };
+      const hasReading = (device, pattern) => (device.readings || []).some((reading) => pattern.test(`${reading.label || ""} ${reading.unit || ""}`)) || pattern.test(JSON.stringify(device.thermostat || {}));
+      const devicesFor = (type) => {
+        const devices = liveDevices();
+        if (type === "sensor") return devices.filter((device) => device.control_type === "sensor");
+        if (type === "contact") return devices.filter((device) => device.control_type === "lock" || device.door_status);
+        if (type === "temperature" || type === "numeric") return devices.filter((device) => hasReading(device, /temperature|humidity/i));
+        if (type === "humidity") return devices.filter((device) => hasReading(device, /humidity/i));
+        if (type === "power") return devices.filter((device) => (device.readings || []).some((reading) => /(?:^|\s)(?:w|kw|watt|watts)(?:\s|$)/i.test(`${reading.unit || ""}`) || /electric|consumption|power\s*meter|watt/i.test(`${reading.label || ""} ${reading.unit || ""}`)));
+        if (type === "device" || type === "online" || type === "wait" || type === "branch" || type === "parallel") return devices;
+        return devices;
+      };
+      const controllable = () => liveDevices().filter((device) => ["lock", "switch", "thermostat"].includes(device.control_type));
+      const deviceById = (id) => liveDevices().find((device) => device.id === id);
+      const observedStates = (device) => {
+        if (!device) return [];
+        if (device.control_type === "lock") return ["Locked", "Unlocked", device.door_status ? "Open" : "", device.door_status ? "Closed" : ""].filter(Boolean);
+        if (device.control_type === "switch") return ["On", "Off"];
+        if (device.control_type === "thermostat") {
+          const options = device.thermostat?.mode?.options || [];
+          return options.map((item) => item.label).concat(device.thermostat?.operating_state?.label).filter(Boolean);
+        }
+        const kind = sensorKind(device);
+        if (kind === "water") return ["Leak", "Clear"];
+        if (kind === "vibration") return ["Impact", "Clear"];
+        if (kind === "motion") return ["Motion", "Clear"];
+        if (kind === "glass") return ["Glass break", "Clear"];
+        return [...new Set((device.readings || []).map((reading) => reading.state).concat(device.status_label).filter(Boolean))];
+      };
+      const commandsFor = (device) => {
+        if (!device) return [];
+        if (device.control_type === "lock") return [["lock", "Lock"], ["unlock", "Unlock"]];
+        if (device.control_type === "switch") return [["on", "Turn on"], ["off", "Turn off"]];
+        if (device.control_type === "thermostat") {
+          const state = device.thermostat || {};
+          const modes = (state.mode?.options || []).map((item) => [`mode:${item.value}`, `Mode ${item.label}`]);
+          const fans = (state.fan_mode?.options || []).map((item) => [`fan:${item.value}`, `Fan ${item.label}`]);
+          return [...modes, ...fans];
+        }
+        return [];
+      };
+      const thermostatLoads = new Map();
+      const ensureThermostat = (device) => {
+        if (!device || device.control_type !== "thermostat" || !device.node_id) return Promise.resolve(device);
+        if (device.thermostat?.mode?.options?.length) return Promise.resolve(device);
+        if (!thermostatLoads.has(device.id)) {
+          thermostatLoads.set(device.id, api(`/api/station/zwave/node/${device.node_id}`).then((detail) => {
+            if (detail?.thermostat) device.thermostat = detail.thermostat;
+            return device;
+          }).catch((error) => {
+            thermostatLoads.delete(device.id);
+            console.error(error);
+            return device;
+          }));
+        }
+        return thermostatLoads.get(device.id);
+      };
+      const scenes = () => {
+        try {
+          const parsed = JSON.parse(localStorage.getItem("xthings-home-frame-scene-list") || "[]");
+          if (!Array.isArray(parsed)) return [];
+          return parsed.map((item) => typeof item === "string" ? item : item?.name).filter(Boolean);
+        } catch (error) {
+          return [];
+        }
+      };
+      const options = (pairs, selected) => pairs.map(([value, label]) => `<option value="${escapeHtml(value)}"${value === selected ? " selected" : ""}>${escapeHtml(label)}</option>`).join("");
+      const listOptions = (values, selected, empty) => values.length
+        ? values.map((value) => `<option value="${escapeHtml(value)}"${value === selected ? " selected" : ""}>${escapeHtml(value)}</option>`).join("")
+        : `<option value="">${escapeHtml(empty)}</option>`;
+      const deviceOptions = (devices, selected) => devices.length
+        ? devices.map((device) => `<option value="${escapeHtml(device.id)}"${device.id === selected ? " selected" : ""}>${escapeHtml(device.name)}</option>`).join("")
+        : `<option value="">No devices</option>`;
+      const clock = (name, values, selected) => `<select data-field="${name}">${values.map((value) => `<option value="${value}"${value === selected ? " selected" : ""}>${value}</option>`).join("")}</select>`;
+      const weekButtons = (selected) => {
+        const days = new Set(String(selected || "").split(",").filter(Boolean));
+        return `<div class="af-days-field af-span"><span>Week</span><div class="af-week">${WEEK.map(([value, label]) => `<button type="button" data-weekday="${value}" class="${days.has(value) ? "is-on" : ""}">${label}</button>`).join("")}</div></div>`;
+      };
+      const paintIcon = (target, name) => { if (target) target.innerHTML = `<i data-lucide="${name}"></i>`; };
+      iconPicker.innerHTML = AUTOMATION_ICONS.map((name) => `<button type="button" data-icon-choice="${name}" aria-label="${name}"><i data-lucide="${name}"></i></button>`).join("");
+      const closeMenus = () => editorPane.querySelectorAll(".af-device-menu").forEach((menu) => { menu.hidden = true; });
+      const paintMenu = (select) => {
+        const menu = select._deviceMenu;
+        if (!menu) return;
+        menu.button.textContent = select.selectedOptions[0]?.textContent || "Choose";
+        menu.list.innerHTML = [...select.options].map((option) => `<button type="button" data-value="${escapeHtml(option.value)}" class="${option.selected ? "is-on" : ""}">${escapeHtml(option.textContent)}</button>`).join("");
+      };
+      const ensureMenu = (select) => {
+        if (!select?.matches("[data-device-menu]")) return;
+        if (!select._deviceMenu) {
+          select.hidden = true;
+          const wrap = document.createElement("div");
+          wrap.className = "af-device-menu-wrap";
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "af-device-menu-button";
+          const list = document.createElement("div");
+          list.className = "af-device-menu";
+          list.hidden = true;
+          wrap.append(button, list);
+          select.insertAdjacentElement("afterend", wrap);
+          button.addEventListener("click", (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            const opening = list.hidden;
+            closeMenus();
+            if (!opening) return;
+            const rect = button.getBoundingClientRect();
+            list.hidden = false;
+            list.style.left = `${rect.left}px`;
+            list.style.width = `${rect.width}px`;
+            list.style.top = `${Math.min(rect.bottom + 4, window.innerHeight - 228)}px`;
+          });
+          list.addEventListener("click", (event) => {
+            const choice = event.target.closest("[data-value]");
+            if (!choice) return;
+            event.preventDefault();
+            event.stopPropagation();
+            select.value = choice.dataset.value;
+            select.dispatchEvent(new Event("change", { bubbles: true }));
+            paintMenu(select);
+            list.hidden = true;
+          });
+          select._deviceMenu = { button, list };
+        }
+        paintMenu(select);
+      };
+      const bindMenus = (scope) => scope.querySelectorAll("[data-device-menu]").forEach(ensureMenu);
+      const devicesOf = (type) => type === "action" ? controllable() : devicesFor(type);
+      const resolveDeviceId = (type, selected) => {
+        const devices = devicesOf(type);
+        return selected && devices.some((device) => device.id === selected) ? selected : (devices[0]?.id || "");
+      };
+      const deviceField = (field, type, selected) => `<label>Device<select data-field="${field}" data-device-menu>${deviceOptions(devicesOf(type), resolveDeviceId(type, selected))}</select></label>`;
+      const stateField = (field, deviceId, selected, label = "State") => {
+        const states = observedStates(deviceById(deviceId));
+        return `<label>${label}<select data-field="${field}">${listOptions(states, states.includes(selected) ? selected : "", "No state")}</select></label>`;
+      };
+      const commandField = (field, deviceId, selected, label = "Action") => {
+        const commands = commandsFor(deviceById(deviceId));
+        const value = commands.some(([command]) => command === selected) ? selected : "";
+        return `<label>${label}<select data-field="${field}">${options(commands, value) || `<option value="">No action</option>`}</select></label>`;
+      };
+      const numberField = (field, label, value) => `<label>${label}<input data-field="${field}" type="number" min="0" value="${escapeHtml(value || "0")}" /></label>`;
+      const textField = (field, label, value) => `<label>${label}<input data-field="${field}" type="text" value="${escapeHtml(value || "")}" /></label>`;
+      const triggerFields = (data) => {
+        const type = data.type || "time";
+        if (["device", "sensor", "contact"].includes(type)) {
+          const deviceId = resolveDeviceId(type, data.device || "");
+          return `${deviceField("device", type, deviceId)}${stateField("state", deviceId, data.state, "Becomes")}`;
+        }
+        if (["temperature", "humidity", "power"].includes(type)) return `${deviceField("device", type, data.device)}${`<label>Compare<select data-field="op"><option value="above"${data.op === "below" ? "" : " selected"}>Above</option><option value="below"${data.op === "below" ? " selected" : ""}>Below</option></select></label>`}${numberField("value", "Value", data.value || "0")}`;
+        if (type === "time") return `<label>Hour${clock("hour", hours, data.hour || "08")}</label><label>Minute${clock("minute", minutes, data.minute || "00")}</label>`;
+        if (type === "schedule") return `${weekButtons(data.week)}<label>Hour${clock("hour", hours, data.hour || "08")}</label><label>Minute${clock("minute", minutes, data.minute || "00")}</label>`;
+        if (type === "sun") return `<label>When<select data-field="state"><option value="sunset"${data.state === "sunrise" ? "" : " selected"}>Sunset</option><option value="sunrise"${data.state === "sunrise" ? " selected" : ""}>Sunrise</option></select></label>`;
+        if (type === "event") {
+          const choices = data.text && !STATION_EVENTS.some(([value]) => value === data.text) ? [[data.text, data.text], ...STATION_EVENTS] : STATION_EVENTS;
+          return `<label>Event<select data-field="text">${options(choices, data.text || choices[0][0])}</select></label>`;
+        }
+        return `<p class="af-history af-span">Runs only when someone starts it.</p>`;
+      };
+      const conditionFields = (data, nested = false) => {
+        const type = data.type || "device";
+        if (type === "device" || type === "online") {
+          const deviceId = resolveDeviceId(type === "online" ? "online" : "device", data.device || "");
+          return `${deviceField("device", type === "online" ? "online" : "device", deviceId)}${type === "online" ? "" : stateField("state", deviceId, data.state, "Is")}`;
+        }
+        if (type === "numeric") return `${deviceField("device", "numeric", data.device)}<label>Compare<select data-field="op"><option value="above"${data.op === "below" ? "" : " selected"}>Above</option><option value="below"${data.op === "below" ? " selected" : ""}>Below</option></select></label>${numberField("value", "Value", data.value || "0")}`;
+        if (type === "time") return `<label>From${clock("hour", hours, data.hour || "18")}</label><label>Minute${clock("minute", minutes, data.minute || "00")}</label><label>To${clock("endHour", hours, data.endHour || "23")}</label><label>Minute${clock("endMinute", minutes, data.endMinute || "00")}</label>`;
+        if (type === "day") return weekButtons(data.week);
+        if (type === "sun") return `<label>When<select data-field="state"><option value="after-sunset"${data.state === "before-sunrise" ? "" : " selected"}>After sunset</option><option value="before-sunrise"${data.state === "before-sunrise" ? " selected" : ""}>Before sunrise</option></select></label>`;
+        if (type === "group" && !nested) {
+          const children = Array.isArray(data.children) && data.children.length ? data.children : [{ type: "device" }, { type: "time" }];
+          return `<div class="af-choice af-logic af-span" data-group-logic><button type="button" data-group="and" class="${data.logic === "or" ? "" : "is-on"}">All</button><button type="button" data-group="or" class="${data.logic === "or" ? "is-on" : ""}">Any</button></div>${children.map((child) => `<div class="af-child af-span" data-child><div class="af-fields">${typeSelect(CHILD_TYPES, child.type || "device")}${conditionFields(child, true)}</div></div>`).join("")}`;
+        }
+        return "";
+      };
+      const actionFields = (data) => {
+        const type = data.type || "device";
+        if (type === "device") {
+          const deviceId = resolveDeviceId("action", data.device || "");
+          return `${deviceField("device", "action", deviceId)}${commandField("command", deviceId, data.command)}`;
+        }
+        if (type === "scene") return `<label>Scene<select data-field="text">${listOptions(scenes(), data.text, "No scenes")}</select></label>`;
+        if (type === "notify") return textField("text", "Message", data.text);
+        if (type === "delay") return `${numberField("value", "Wait", data.value || "5")}<label>Unit<select data-field="unit"><option value="seconds"${data.unit === "minutes" || data.unit === "hours" ? "" : " selected"}>Seconds</option><option value="minutes"${data.unit === "minutes" ? " selected" : ""}>Minutes</option><option value="hours"${data.unit === "hours" ? " selected" : ""}>Hours</option></select></label>`;
+        if (type === "wait") {
+          const deviceId = resolveDeviceId("device", data.device || "");
+          return `${deviceField("device", "device", deviceId)}${stateField("state", deviceId, data.state, "Until")}${numberField("value", "Timeout minutes", data.value || "2")}`;
+        }
+        if (type === "repeat") return numberField("value", "Times", data.value || "2");
+        if (type === "branch") {
+          const deviceId = resolveDeviceId("device", data.device || "");
+          const thenId = resolveDeviceId("action", data.device2 || "");
+          const elseId = resolveDeviceId("action", data.device3 || "");
+          return `${deviceField("device", "device", deviceId)}${stateField("state", deviceId, data.state, "If")}${deviceField("device2", "action", thenId)}${commandField("command", thenId, data.command, "Then")}${deviceField("device3", "action", elseId)}${commandField("command2", elseId, data.command2, "Else")}`;
+        }
+        if (type === "parallel") {
+          const deviceId = resolveDeviceId("action", data.device || "");
+          const secondId = resolveDeviceId("action", data.device2 || "");
+          return `${deviceField("device", "action", deviceId)}${commandField("command", deviceId, data.command, "Action")}${deviceField("device2", "action", secondId)}${commandField("command2", secondId, data.command2, "Action")}`;
+        }
+        if (type === "automation") {
+          const names = [...root.querySelectorAll(".af-rule h3")].map((item) => item.textContent).filter((name) => name && name !== editorPane.querySelector("[data-af-title]").value);
+          return `<label>Rule<select data-field="text">${listOptions(names, data.text, "No other rules")}</select></label><label>Do<select data-field="command"><option value="run"${data.command === "enable" || data.command === "disable" ? "" : " selected"}>Run</option><option value="enable"${data.command === "enable" ? " selected" : ""}>Enable</option><option value="disable"${data.command === "disable" ? " selected" : ""}>Disable</option></select></label>`;
+        }
+        if (type === "variable") return `${textField("text", "Name", data.text)}${textField("state", "Value", data.state)}`;
+        return textField("text", "URL", data.text);
+      };
+      const typeSelect = (kinds, selected) => `<label>Type<select data-field="type">${options(kinds, selected)}</select></label>`;
+      const renderItem = (item, data, kinds, fields) => {
+        item.dataset.type = data.type || kinds[0][0];
+        item.innerHTML = `<div class="af-item-head">${typeSelect(kinds, item.dataset.type)}<button type="button" data-remove aria-label="Remove">×</button></div><div class="af-fields">${fields(data)}</div>`;
+        bindMenus(item);
+      };
+      const lists = { trigger: ["[data-af-triggers]", TRIGGER_TYPES, triggerFields], condition: ["[data-af-conditions]", CONDITION_TYPES, conditionFields], action: ["[data-af-actions]", ACTION_TYPES, actionFields] };
+      const addItem = (kind, data = {}) => {
+        const [selector, kinds, fields] = lists[kind];
+        const item = document.createElement("article");
+        item.className = "af-item";
+        item.dataset.item = kind;
+        const next = { type: kinds[0][0], ...data };
+        renderItem(item, next, kinds, fields);
+        editorPane.querySelector(selector).append(item);
+      };
+      const readItem = (item) => {
+        const data = {};
+        const owns = (node) => node.closest("[data-child], [data-item]") === item;
+        item.querySelectorAll("[data-field]").forEach((field) => {
+          if (owns(field)) data[field.dataset.field] = field.value;
+        });
+        data.type = data.type || item.dataset.type || "device";
+        const days = [...item.querySelectorAll("[data-weekday]")].filter(owns);
+        if (days.length) data.week = days.filter((button) => button.classList.contains("is-on")).map((button) => button.dataset.weekday).join(",");
+        const group = [...item.querySelectorAll("[data-group].is-on")].find(owns);
+        if (group) data.logic = group.dataset.group;
+        const nested = [...item.querySelectorAll(":scope > .af-fields > [data-child]")];
+        if (nested.length) data.children = nested.map(readItem);
+        return data;
+      };
+      const redrawItem = (item) => {
+        if (!item.isConnected) return;
+        const data = readItem(item);
+        if (item.matches("[data-child]")) {
+          item.innerHTML = `<div class="af-fields">${typeSelect(CHILD_TYPES, data.type)}${conditionFields(data, true)}</div>`;
+          bindMenus(item);
+          return;
+        }
+        if (lists[item.dataset.item]) renderItem(item, data, lists[item.dataset.item][1], lists[item.dataset.item][2]);
+      };
+      const refreshThermostatItems = () => {
+        const jobs = [...editorPane.querySelectorAll("[data-item], [data-child]")].map((item) => {
+          const data = readItem(item);
+          const devices = [data.device, data.device2, data.device3].map(deviceById).filter((device) => device?.control_type === "thermostat" && !device.thermostat?.mode?.options?.length);
+          if (!devices.length) return null;
+          return Promise.all(devices.map(ensureThermostat)).then(() => { if (!dialog.hidden) redrawItem(item); });
+        }).filter(Boolean);
+        return Promise.all(jobs);
+      };
+      const selectedRow = () => root.querySelector(".af-rule.is-selected");
+      const phrase = (data) => {
+        const device = deviceById(data.device);
+        const name = device?.name || "";
+        if (data.type === "time") return `${data.hour || "08"}:${data.minute || "00"}`;
+        if (data.type === "schedule") return `${data.week ? "Selected days" : "No day"} ${data.hour || "08"}:${data.minute || "00"}`;
+        if (data.type === "device" || data.type === "sensor" || data.type === "contact") return [name, data.state].filter(Boolean).join(" ");
+        if (data.type === "event") return STATION_EVENTS.find(([value]) => value === data.text)?.[1] || data.text || "Event";
+        if (data.type === "notify") return data.text || "Notification";
+        if (data.type === "delay") return `Wait ${data.value || "0"} ${data.unit || "seconds"}`;
+        if (data.type === "scene") return data.text || "Scene";
+        return data.type || "None";
+      };
+      const writeCard = (row, config) => {
+        row.dataset.afConfig = JSON.stringify(config);
+        const lines = row.querySelectorAll("p strong, p b");
+        if (lines[0]) lines[0].textContent = config.triggers?.length ? `${phrase(config.triggers[0])}${config.triggers.length > 1 ? ` +${config.triggers.length - 1}` : ""}` : "None";
+        if (lines[1]) lines[1].textContent = config.conditions?.length ? phrase(config.conditions[0]) : "None";
+        if (lines[2]) lines[2].textContent = config.actions?.length ? phrase(config.actions[0]) : "None";
+      };
+      const sceneCommands = (name) => {
+        let scenes = [];
+        let saved = {};
+        try { scenes = JSON.parse(localStorage.getItem("xthings-home-frame-scene-list") || "[]"); } catch (error) { scenes = []; }
+        try { saved = JSON.parse(localStorage.getItem("xthings-home-frame-scene-actions") || "{}"); } catch (error) { saved = {}; }
+        const scene = (Array.isArray(scenes) ? scenes : []).find((item) => (typeof item === "string" ? item : item?.name) === name);
+        const id = typeof scene === "string" ? scene : scene?.id;
+        const actions = id && Array.isArray(saved[id]) ? saved[id] : [];
+        return actions.filter((item) => item?.deviceId && item.action).map((item) => ({ device: item.deviceId, command: item.action }));
+      };
+      const readConfig = () => ({
+        enabled: selectedRow()?.querySelector(".switch input")?.checked !== false,
+        triggerLogic: editorPane.querySelector("[data-af-trigger-logic] .is-on")?.dataset.logic || "or",
+        triggerWindow: editorPane.querySelector("[data-af-window]").value,
+        triggers: [...editorPane.querySelectorAll("[data-af-triggers] > [data-item]")].map(readItem),
+        conditionLogic: editorPane.querySelector("[data-af-condition-logic] .is-on")?.dataset.logic || "and",
+        conditions: [...editorPane.querySelectorAll("[data-af-conditions] > [data-item]")].map(readItem),
+        actions: [...editorPane.querySelectorAll("[data-af-actions] > [data-item]")].map(readItem).map((action) => action.type === "scene" ? { ...action, commands: sceneCommands(action.text) } : action),
+        mode: editorPane.querySelector("[data-af-mode]").value,
+        limit: editorPane.querySelector("[data-af-limit]").value,
+      });
+      const save = () => {
+        let row = selectedRow();
+        const config = readConfig();
+        const name = editorPane.querySelector("[data-af-title]").value.trim() || "New automation";
+        if (!row) row = createRule();
+        row.dataset.afName = name;
+        row.dataset.afIcon = draftIcon;
+        paintIcon(row.querySelector(".af-symbol"), draftIcon);
+        window.lucide?.createIcons({ icons: window.lucide.icons, attrs: { width: "18", height: "18", "stroke-width": "1.75" } });
+        row.querySelector("h3").textContent = name;
+        row.dataset.automationState = config.enabled ? "active" : "paused";
+        const toggle = row.querySelector(".switch input");
+        if (toggle) {
+          toggle.checked = config.enabled;
+          toggle.setAttribute("aria-label", name);
+        }
+        syncChrome();
+        writeCard(row, config);
+        persistRules();
+        closeEditor();
+      };
+      let persistTimer = 0;
+      const newRuleId = () => {
+        if (crypto.randomUUID) return crypto.randomUUID();
+        const bytes = crypto.getRandomValues(new Uint8Array(16));
+        bytes[6] = (bytes[6] & 15) | 64;
+        bytes[8] = (bytes[8] & 63) | 128;
+        const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+        return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+      };
+      const ruleRecord = (row) => {
+        if (!row.dataset.afId) row.dataset.afId = newRuleId();
+        let config = {};
+        if (row.dataset.afConfig) {
+          try {
+            const parsed = JSON.parse(row.dataset.afConfig);
+            if (parsed && typeof parsed === "object") config = parsed;
+          } catch (error) {
+            console.error(error);
+          }
+        }
+        const lines = row.querySelectorAll("p strong, p b");
+        return {
+          id: row.dataset.afId,
+          name: row.dataset.afName || "New automation",
+          icon: row.dataset.afIcon || "clock",
+          state: row.dataset.automationState === "active" ? "active" : "paused",
+          config,
+          trigger: lines[0]?.textContent || "None",
+          condition: lines[1]?.textContent || "None",
+          action: lines[2]?.textContent || "None",
+        };
+      };
+      const persistRules = () => {
+        window.clearTimeout(persistTimer);
+        persistTimer = window.setTimeout(() => {
+          const automations = [...root.querySelectorAll(".af-rule")].map(ruleRecord);
+          api("/api/station/automations", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ automations }),
+          }).catch((error) => console.error(error));
+        }, 300);
+      };
+      const renderStoredRules = (rules) => {
+        const list = root.querySelector(".af-list");
+        list.replaceChildren();
+        rules.forEach((rule) => {
+          const icon = AUTOMATION_ICONS.includes(rule.icon) ? rule.icon : "clock";
+          const name = String(rule.name || "New automation");
+          const row = document.createElement("article");
+          row.className = "af-rule";
+          row.dataset.afId = String(rule.id || newRuleId());
+          row.dataset.automationState = rule.state === "active" ? "active" : "paused";
+          row.dataset.afName = name;
+          row.dataset.afIcon = icon;
+          if (rule.config && typeof rule.config === "object") row.dataset.afConfig = JSON.stringify(rule.config);
+          else if (typeof rule.config === "string" && rule.config) row.dataset.afConfig = rule.config;
+          row.innerHTML = `<span class="af-symbol"><i data-lucide="${icon}"></i></span><div><h3></h3><p><span>Trigger</span><strong></strong></p><p><span>Condition</span><strong></strong></p><p><span>Action</span><b></b></p></div><div class="af-tools"><label class="switch"><input type="checkbox" /><span></span></label><button class="af-delete" type="button" data-af-delete aria-label="Delete"><i data-lucide="trash-2"></i></button></div>`;
+          row.querySelector("h3").textContent = name;
+          const lines = row.querySelectorAll("p strong, p b");
+          if (lines[0]) lines[0].textContent = String(rule.trigger || "None");
+          if (lines[1]) lines[1].textContent = String(rule.condition || "None");
+          if (lines[2]) lines[2].textContent = String(rule.action || "None");
+          const input = row.querySelector("input");
+          input.checked = rule.state === "active";
+          input.setAttribute("aria-label", name);
+          list.append(row);
+          bindRule(row);
+        });
+        window.lucide?.createIcons({ icons: window.lucide.icons, attrs: { width: "18", height: "18", "stroke-width": "1.75" } });
+      };
+      const loadStoredRules = async () => {
+        try {
+          const payload = await api("/api/station/automations");
+          let rules = Array.isArray(payload?.automations) ? payload.automations : [];
+          if (!rules.length) {
+            const legacy = localStorage.getItem("xthings-station-automations");
+            localStorage.removeItem("xthings-station-automations");
+            if (legacy) {
+              const parsed = JSON.parse(legacy);
+              if (Array.isArray(parsed) && parsed.length) {
+                const saved = await api("/api/station/automations", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ automations: parsed.map((rule) => ({ ...rule, id: rule.id || newRuleId(), config: typeof rule.config === "string" ? JSON.parse(rule.config || "{}") : (rule.config || {}) })) }),
+                });
+                rules = Array.isArray(saved?.automations) ? saved.automations : [];
+              }
+            }
+          } else {
+            localStorage.removeItem("xthings-station-automations");
+          }
+          if (rules.length && dialog.hidden) renderStoredRules(rules);
+        } catch (error) {
+          console.error(error);
+        }
+      };
+      const legacyConfig = (row) => {
+        if (row.dataset.afConfig) {
+          try { return JSON.parse(row.dataset.afConfig); } catch (error) { console.error(error); }
+        }
+        const [hour, minute] = String(row.dataset.afTime || "22:30").split(":");
+        const named = liveDevices().find((device) => device.name === row.dataset.afDevice);
+        const trigger = row.dataset.afKind === "device"
+            ? { type: "device", device: named?.id || "", state: row.dataset.afBecomes || "" }
+            : { type: row.dataset.afWeek ? "schedule" : "time", hour: hour || "22", minute: minute || "30", week: row.dataset.afWeek || "" };
+        return { enabled: row.dataset.automationState !== "paused", triggerLogic: "or", triggerWindow: "60", triggers: [trigger], conditionLogic: "and", conditions: [], actions: [{ type: "device" }], mode: "single", limit: "1" };
+      };
+      let draftIcon = "clock";
+      const syncChrome = () => {
+        const triggerLogic = editorPane.querySelector("[data-af-trigger-logic] .is-on")?.dataset.logic || "or";
+        const mode = editorPane.querySelector("[data-af-mode]").value;
+        editorPane.querySelector("[data-af-trigger-window]").hidden = triggerLogic !== "and";
+        editorPane.querySelector("[data-af-limit-wrap]").hidden = mode === "single" || mode === "restart";
+      };
+      const paintFrom = (config, name, icon) => {
+        editorPane.querySelector("[data-af-title]").value = name || "";
+        editorPane.querySelectorAll("[data-af-trigger-logic] button").forEach((button) => button.classList.toggle("is-on", button.dataset.logic === (config.triggerLogic || "or")));
+        editorPane.querySelector("[data-af-window]").value = config.triggerWindow || "60";
+        editorPane.querySelectorAll("[data-af-condition-logic] button").forEach((button) => button.classList.toggle("is-on", button.dataset.logic === (config.conditionLogic || "and")));
+        editorPane.querySelector("[data-af-mode]").value = config.mode || "single";
+        editorPane.querySelector("[data-af-limit]").value = config.limit || "1";
+        syncChrome();
+        ["trigger", "condition", "action"].forEach((kind) => { editorPane.querySelector(lists[kind][0]).innerHTML = ""; });
+        (config.triggers || []).forEach((item) => addItem("trigger", item));
+        (config.conditions || []).forEach((item) => addItem("condition", item));
+        (config.actions || []).forEach((item) => addItem("action", item));
+        draftIcon = icon || "clock";
+        paintIcon(iconTrigger, draftIcon);
+        iconPicker.querySelectorAll("button").forEach((button) => button.classList.toggle("selected", button.dataset.iconChoice === draftIcon));
+        window.lucide?.createIcons({ icons: window.lucide.icons, attrs: { width: "18", height: "18", "stroke-width": "1.75" } });
+      };
+      const paint = (row) => paintFrom(legacyConfig(row), row.dataset.afName || "", row.dataset.afIcon || "clock");
+      const chooseIcon = (name) => {
+        draftIcon = name;
+        paintIcon(iconTrigger, name);
+        iconPicker.querySelectorAll("button").forEach((button) => button.classList.toggle("selected", button.dataset.iconChoice === name));
+        window.lucide?.createIcons({ icons: window.lucide.icons, attrs: { width: "18", height: "18", "stroke-width": "1.75" } });
+      };
+      const bindRule = (row) => {
+        row.addEventListener("click", () => openDialog(row));
+        row.querySelector(".switch")?.addEventListener("click", (event) => event.stopPropagation());
+        row.querySelector("[data-af-delete]")?.addEventListener("click", (event) => {
+          event.stopPropagation();
+          deletingRow = row;
+          const name = row.dataset.afName || row.querySelector("h3")?.textContent || "this automation";
+          document.getElementById("automationDeleteText").textContent = `Delete “${name}”?`;
+          openModal("#automationDelete");
+        });
+        row.querySelector(".switch input")?.addEventListener("change", () => {
+          const input = row.querySelector(".switch input");
+          row.dataset.automationState = input.checked ? "active" : "paused";
+          applyFilter(root.querySelector("[data-automation-filter].selected")?.dataset.automationFilter || "all");
+          persistRules();
+          if (input.checked) openDialog(row);
         });
       };
+      const applyFilter = (filter) => {
+        root.querySelectorAll(".af-rule").forEach((row) => { row.hidden = filter !== "all" && row.dataset.automationState !== filter; });
+      };
+      const createRule = () => {
+        const row = document.createElement("article");
+        row.className = "af-rule";
+        row.dataset.afId = newRuleId();
+        row.dataset.automationState = "active";
+        row.dataset.afName = "New automation";
+        row.dataset.afIcon = "clock";
+        row.dataset.afConfig = JSON.stringify({ enabled: true, triggerLogic: "or", triggerWindow: "60", triggers: [{ type: "time", hour: "08", minute: "00" }], conditionLogic: "and", conditions: [], actions: [{ type: "device" }], mode: "single", limit: "1" });
+        row.innerHTML = `<span class="af-symbol"><i data-lucide="clock"></i></span><div><h3>New automation</h3><p><span>Trigger</span><strong>08:00</strong></p><p><span>Condition</span><strong>None</strong></p><p><span>Action</span><b>None</b></p></div><div class="af-tools"><label class="switch"><input type="checkbox" checked aria-label="New automation" /><span></span></label><button class="af-delete" type="button" data-af-delete aria-label="Delete"><i data-lucide="trash-2"></i></button></div>`;
+        root.querySelector(".af-list").prepend(row);
+        bindRule(row);
+        return row;
+      };
+      const closeEditor = () => {
+        dialog.hidden = true;
+        iconPicker.hidden = true;
+        closeMenus();
+        window.syncPageScrollLock?.();
+        root.querySelectorAll(".af-rule.is-selected").forEach((item) => item.classList.remove("is-selected"));
+      };
+      const openDialog = (row) => {
+        const adding = !row;
+        root.querySelectorAll(".af-rule").forEach((item) => item.classList.toggle("is-selected", item === row));
+        if (row) paint(row);
+        else paintFrom({ enabled: true, triggerLogic: "or", triggerWindow: "60", triggers: [{ type: "time", hour: "08", minute: "00" }], conditionLogic: "and", conditions: [], actions: [{ type: "device" }], mode: "single", limit: "1" }, "", "clock");
+        if (!liveDevices().length) ensureLiveDevices().then(() => { if (!dialog.hidden && selectedRow() === row) row ? paint(row) : paintFrom({ enabled: true, triggerLogic: "or", triggerWindow: "60", triggers: [{ type: "time", hour: "08", minute: "00" }], conditionLogic: "and", conditions: [], actions: [{ type: "device" }], mode: "single", limit: "1" }, editorPane.querySelector("[data-af-title]").value, draftIcon); });
+        editorPane.querySelector("[data-af-page]").textContent = adding ? "Add" : "Edit";
+        iconPicker.hidden = true;
+        closeMenus();
+        dialog.hidden = false;
+        window.syncPageScrollLock?.();
+        window.lucide?.createIcons({ icons: window.lucide.icons, attrs: { width: "18", height: "18", "stroke-width": "1.75" } });
+        refreshThermostatItems();
+      };
+      let deletingRow = null;
+      document.getElementById("automationDeleteConfirm")?.addEventListener("click", () => {
+        if (!deletingRow) return;
+        const row = deletingRow;
+        deletingRow = null;
+        if (selectedRow() === row) closeEditor();
+        row.remove();
+        persistRules();
+        closeModal(document.getElementById("automationDelete"));
+      });
+      root.querySelectorAll(".af-rule").forEach(bindRule);
+      loadStoredRules();
       root.querySelectorAll("[data-automation-filter]").forEach((button) => {
         button.addEventListener("click", () => {
           root.querySelectorAll("[data-automation-filter]").forEach((item) => item.classList.toggle("selected", item === button));
           applyFilter(button.dataset.automationFilter);
         });
       });
-      root.querySelectorAll(".af-rule .switch").forEach((control) => {
-        control.addEventListener("click", (event) => event.stopPropagation());
+      root.querySelector(".af-create")?.addEventListener("click", () => openDialog(null));
+      editorPane.addEventListener("click", (event) => {
+        const weekday = event.target.closest("[data-weekday]");
+        if (weekday) {
+          weekday.classList.toggle("is-on");
+          return;
+        }
+        const logic = event.target.closest("[data-logic]");
+        if (logic) {
+          logic.parentElement.querySelectorAll("button").forEach((button) => button.classList.toggle("is-on", button === logic));
+          syncChrome();
+          return;
+        }
+        const group = event.target.closest("[data-group]");
+        if (group) {
+          group.parentElement.querySelectorAll("button").forEach((button) => button.classList.toggle("is-on", button === group));
+          return;
+        }
+        const remove = event.target.closest("[data-remove]");
+        if (remove) {
+          remove.closest("[data-item]")?.remove();
+          return;
+        }
+        const add = event.target.closest("[data-af-add]");
+        if (add) {
+          addItem(add.dataset.afAdd, add.dataset.afAdd === "trigger" ? { type: "time", hour: "08", minute: "00" } : {});
+          return;
+        }
+        if (event.target.closest("[data-af-save]")) save();
       });
-      root.querySelectorAll(".af-rule .switch input").forEach((input) => {
-        input.addEventListener("change", () => {
-          const row = input.closest(".af-rule");
-          if (!row) return;
-          row.dataset.automationState = input.checked ? "active" : "paused";
-          applyFilter(root.querySelector("[data-automation-filter].selected")?.dataset.automationFilter || "all");
-        });
+      editorPane.addEventListener("change", (event) => {
+        const field = event.target.closest("[data-field]");
+        const item = field?.closest("[data-child], [data-item]");
+        if (field && item && (field.dataset.field === "type" || field.dataset.field.startsWith("device"))) {
+          const redraw = () => {
+            if (!item.isConnected) return;
+            const data = readItem(item);
+            if (field.dataset.field === "device" || field.dataset.field === "device2" || field.dataset.field === "device3") {
+              data[field.dataset.field] = field.value;
+              if (field.dataset.field === "device") data.state = "";
+              if (field.dataset.field === "device2") data.command = "";
+              if (field.dataset.field === "device3") data.command2 = "";
+            }
+            if (item.matches("[data-child]")) {
+              item.innerHTML = `<div class="af-fields">${typeSelect(CHILD_TYPES, data.type)}${conditionFields(data, true)}</div>`;
+              bindMenus(item);
+            } else if (lists[item.dataset.item]) {
+              renderItem(item, data, lists[item.dataset.item][1], lists[item.dataset.item][2]);
+            }
+          };
+          redraw();
+          refreshThermostatItems();
+          const menu = item.querySelector("[data-device-menu]");
+          if (menu && !menu.value && !liveDevices().length) ensureLiveDevices().then(redraw);
+        }
+        syncChrome();
       });
+      iconTrigger.addEventListener("click", (event) => {
+        event.stopPropagation();
+        iconPicker.hidden = !iconPicker.hidden;
+        iconTrigger.setAttribute("aria-expanded", String(!iconPicker.hidden));
+        window.lucide?.createIcons({ icons: window.lucide.icons, attrs: { width: "18", height: "18", "stroke-width": "1.75" } });
+      });
+      iconPicker.addEventListener("click", (event) => {
+        const button = event.target.closest("[data-icon-choice]");
+        if (!button) return;
+        chooseIcon(button.dataset.iconChoice);
+        iconPicker.hidden = true;
+        iconTrigger.setAttribute("aria-expanded", "false");
+      });
+      dialog.addEventListener("click", (event) => {
+        if (!event.target.closest(".af-device-menu, .af-device-menu-button")) closeMenus();
+        if (!event.target.closest("[data-af-icon-picker]") && event.target !== iconTrigger) iconPicker.hidden = true;
+        if (event.target === dialog || event.target.closest("[data-close-modal]")) closeEditor();
+      });
+      document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && !dialog.hidden) closeEditor();
+      });
+      window.refreshAutomationSources = () => {
+        if (dialog.hidden) return;
+        const stale = [...editorPane.querySelectorAll("[data-device-menu]")].some((select) => select.options.length === 1 && select.value === "");
+        const row = selectedRow();
+        if (stale && row) paint(row);
+      };
+      window.lucide?.createIcons({ icons: window.lucide.icons, attrs: { width: "18", height: "18", "stroke-width": "1.75" } });
       return;
     }
+
     if (!editor) return;
     root.dataset.examplesBound = "true";
     let editingRow = null;
@@ -3157,6 +3782,7 @@
       renderLive(state.summary);
       renderSettings(state.summary);
       renderPocOnlyPages(state.summary);
+      window.refreshAutomationSources?.();
       restoreOpenLock();
       const modal = document.getElementById("deviceControlModal");
       const lockId = modal && !modal.hidden ? modal.dataset.lockDevice : "";
@@ -3347,7 +3973,7 @@
 
   async function loadPage(view) {
     const routed = pageRoutes[view];
-    const path = routed || (view === "dashboard" || pendingSwitch || pendingLock ? pageRoutes.devices : "");
+    const path = routed || (view === "dashboard" || view === "automations" || pendingSwitch || pendingLock ? pageRoutes.devices : "");
     const token = ++pageLoad;
     if (!path) {
       renderPage(view);

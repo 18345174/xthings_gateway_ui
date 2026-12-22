@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Xthings Station · Cloud control center</title>
     <link rel="stylesheet" href="/css/styles.css?v=20261221-risk-radius" />
-    <link rel="stylesheet" href="/css/station-live.css?v=20261221-risk-pale" />
+    <link rel="stylesheet" href="/css/station-live.css?v=20261222-automation-delete" />
     <link rel="stylesheet" href="/css/dashboard.css?v=20261214-weather-fx" />
     <link rel="stylesheet" href="/css/home-frame.css?v=20261221-scene-edit-icon" />
   </head>
@@ -233,84 +233,101 @@
           <section class="view" id="view-automations">
             <div class="af-page">
               <header class="af-head">
-                <h1>Automations</h1>
-                <p>A rule. It is not a scene, and it is not the alarm state.</p>
+                <div>
+                  <h1>Automations</h1>
+                </div>
+                <button class="button button-primary af-create" type="button">＋ Add rule</button>
               </header>
               <div class="af-grid">
-                <div class="af-list">
-                  <div class="segmented automation-filters" role="tablist" aria-label="Automation state">
-                    <button class="selected" type="button" data-automation-filter="all">All</button>
-                    <button type="button" data-automation-filter="active">Active</button>
-                    <button type="button" data-automation-filter="paused">Paused</button>
-                  </div>
-                  <article class="af-rule" data-automation-state="active">
-                    <p><span>When</span><strong>22:30 · Mon–Fri</strong></p>
-                    <p><span>If</span>Front door is unlocked</p>
-                    <p><span>Then</span><b>Lock front door</b></p>
-                    <label class="switch"><input type="checkbox" checked aria-label="Lock the door at night" /><span></span></label>
-                  </article>
-                  <article class="af-rule is-selected" data-automation-state="active">
-                    <p><span>When</span><strong>Water leak</strong></p>
-                    <p><span>If</span>Any time</p>
-                    <p><span>Then</span><b>Close water valve</b></p>
-                    <label class="switch"><input type="checkbox" checked aria-label="Close the valve on a leak" /><span></span></label>
-                  </article>
-                  <article class="af-rule" data-automation-state="active">
-                    <p><span>When</span><strong>Panel reports Away</strong></p>
-                    <p><span>If</span>After exit delay</p>
-                    <p><span>Then</span><b>Turn off lights</b></p>
-                    <label class="switch"><input type="checkbox" checked aria-label="Turn off lights when away" /><span></span></label>
-                  </article>
-                  <article class="af-rule" data-automation-state="paused">
-                    <p><span>When</span><strong>Smoke alarm</strong></p>
-                    <p><span>If</span>Even if disarmed</p>
-                    <p><span>Then</span><b>Notify</b></p>
-                    <label class="switch"><input type="checkbox" aria-label="Notify on smoke" /><span></span></label>
-                  </article>
-                  <button class="button button-primary af-create" type="button">+ Create</button>
+                <div class="segmented automation-filters" role="tablist" aria-label="Automation state">
+                  <button class="selected" type="button" data-automation-filter="all">All</button>
+                  <button type="button" data-automation-filter="active">Active</button>
+                  <button type="button" data-automation-filter="paused">Paused</button>
                 </div>
-                <aside class="af-editor">
-                  <header>
-                    <h2>Editor</h2>
-                    <p>One trigger. Optional conditions. Actions in order.</p>
-                  </header>
-                  <section>
-                    <div class="af-label"><h3>When</h3><span>pick one</span></div>
-                    <div class="af-choice">
-                      <button type="button">Time</button>
-                      <button class="is-on" type="button">Device</button>
-                      <button type="button">Security state</button>
+                <div class="af-list">
+                  <article class="af-rule" data-automation-state="paused" data-af-name="Lock the door at night" data-af-icon="moon" data-af-kind="time" data-af-time="22:30" data-af-device="Front door" data-af-becomes="Locked" data-af-security="Arm Away" data-af-if="Front door is unlocked" data-af-if-state="Any" data-af-then="Device|Lock front door">
+                    <span class="af-symbol"><i data-lucide="moon"></i></span>
+                    <div>
+                      <h3>Lock the door at night</h3>
+                      <p><span>Trigger</span><strong>22:30 · Mon–Fri</strong></p>
+                      <p><span>Condition</span><strong>Front door is unlocked</strong></p>
+                      <p><span>Action</span><b>Lock front door</b></p>
                     </div>
+                    <div class="af-tools"><label class="switch"><input type="checkbox" aria-label="Lock the door at night" /><span></span></label><button class="af-delete" type="button" data-af-delete aria-label="Delete"><i data-lucide="trash-2"></i></button></div>
+                  </article>
+                  <article class="af-rule" data-automation-state="paused" data-af-name="Close the valve on a leak" data-af-icon="droplet" data-af-kind="device" data-af-time="22:30" data-af-device="Laundry leak sensor" data-af-becomes="Leak" data-af-security="Disarmed" data-af-if="Any time" data-af-if-state="Any" data-af-then="Device|Close laundry valve|Notify|Needs Attention">
+                    <span class="af-symbol"><i data-lucide="droplet"></i></span>
+                    <div>
+                      <h3>Close the valve on a leak</h3>
+                      <p><span>Trigger</span><strong>Water leak</strong></p>
+                      <p><span>Condition</span><strong>Any time</strong></p>
+                      <p><span>Action</span><b>Close water valve</b></p>
+                    </div>
+                    <div class="af-tools"><label class="switch"><input type="checkbox" aria-label="Close the valve on a leak" /><span></span></label><button class="af-delete" type="button" data-af-delete aria-label="Delete"><i data-lucide="trash-2"></i></button></div>
+                  </article>
+                  <article class="af-rule" data-automation-state="paused" data-af-name="Turn off lights when away" data-af-icon="shield" data-af-kind="security" data-af-time="22:30" data-af-device="Front door" data-af-becomes="Closed" data-af-security="Arm Away" data-af-if="After exit delay" data-af-if-state="Arm Away" data-af-then="Device|Turn off lights">
+                    <span class="af-symbol"><i data-lucide="shield"></i></span>
+                    <div>
+                      <h3>Turn off lights when away</h3>
+                      <p><span>Trigger</span><strong>Panel reports Away</strong></p>
+                      <p><span>Condition</span><strong>After exit delay</strong></p>
+                      <p><span>Action</span><b>Turn off lights</b></p>
+                    </div>
+                    <div class="af-tools"><label class="switch"><input type="checkbox" aria-label="Turn off lights when away" /><span></span></label><button class="af-delete" type="button" data-af-delete aria-label="Delete"><i data-lucide="trash-2"></i></button></div>
+                  </article>
+                  <article class="af-rule" data-automation-state="paused" data-af-name="Notify on smoke" data-af-icon="bell" data-af-kind="device" data-af-time="22:30" data-af-device="Smoke alarm" data-af-becomes="Smoke" data-af-security="Disarmed" data-af-if="Even if disarmed" data-af-if-state="Any" data-af-then="Notify|Notify">
+                    <span class="af-symbol"><i data-lucide="bell"></i></span>
+                    <div>
+                      <h3>Notify on smoke</h3>
+                      <p><span>Trigger</span><strong>Smoke alarm</strong></p>
+                      <p><span>Condition</span><strong>Even if disarmed</strong></p>
+                      <p><span>Action</span><b>Notify</b></p>
+                    </div>
+                    <div class="af-tools"><label class="switch"><input type="checkbox" aria-label="Notify on smoke" /><span></span></label><button class="af-delete" type="button" data-af-delete aria-label="Delete"><i data-lucide="trash-2"></i></button></div>
+                  </article>
+                </div>
+              </div>
+            </div>
+            <div class="modal-backdrop af-dialog" id="afDialog" hidden>
+              <div class="af-editor" role="dialog" aria-modal="true" aria-labelledby="afDialogTitle">
+                <button class="modal-close" type="button" data-close-modal aria-label="Close">×</button>
+                <header>
+                  <h2 id="afDialogTitle" data-af-page>Edit</h2>
+                </header>
+                <div class="af-body">
+                  <section class="af-step">
+                    <div class="af-label"><h3>Basic</h3></div>
+                    <div class="af-identity">
+                      <div><span>Icon</span><button class="automation-icon-trigger" data-af-icon-trigger type="button" aria-label="Choose icon" aria-expanded="false"><i data-lucide="clock"></i></button><div class="automation-icon-picker" data-af-icon-picker hidden></div></div>
+                      <label><span>Name</span><input data-af-title type="text" value="" aria-label="Name" /></label>
+                    </div>
+
+                  </section>
+                  <section class="af-step">
+                    <div class="af-label"><h3>Trigger</h3><div class="af-choice af-logic" data-af-trigger-logic><button class="is-on" type="button" data-logic="or">Any</button><button type="button" data-logic="and">All</button></div></div>
+                    <div class="af-fields af-fields-one" data-af-trigger-window hidden><label>Within<select data-af-window><option value="10">10 seconds</option><option value="30">30 seconds</option><option value="60">1 minute</option><option value="300">5 minutes</option></select></label><p class="af-hint">All triggers must occur within this time.</p></div>
+                    <div data-af-triggers></div>
+                    <button class="af-add" type="button" data-af-add="trigger">+ Add trigger</button>
+                  </section>
+                  <section class="af-step">
+                    <div class="af-label"><h3>Condition</h3><div class="af-choice af-logic" data-af-condition-logic><button class="is-on" type="button" data-logic="and">All</button><button type="button" data-logic="or">Any</button><button type="button" data-logic="not">Not</button></div></div>
+                    <div data-af-conditions></div>
+                    <button class="af-add" type="button" data-af-add="condition">+ Add condition</button>
+                  </section>
+                  <section class="af-step">
+                    <div class="af-label"><h3>Action</h3></div>
+                    <div data-af-actions></div>
+                    <button class="af-add" type="button" data-af-add="action">+ Add action</button>
+                  </section>
+                  <section class="af-step">
+                    <div class="af-label"><h3>Execution</h3></div>
                     <div class="af-fields">
-                      <label>Device<select><option>Laundry leak sensor</option><option>Front door</option><option>Smoke alarm</option></select></label>
-                      <label>Becomes<select><option>Leak</option><option>Dry</option></select></label>
-                      <small>Also available: opened, closed, locked, motion, smoke, offline, low battery</small>
+                      <label>Mode<select data-af-mode><option value="single">Single</option><option value="restart">Restart</option><option value="queued">Queued</option><option value="parallel">Parallel</option></select></label>
+                      <label data-af-limit-wrap hidden>Limit<select data-af-limit><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
                     </div>
                   </section>
-                  <section>
-                    <div class="af-label"><h3>If</h3><span>optional, all must be true</span></div>
-                    <div class="af-fields">
-                      <label>Security state<select><option>Disarmed</option><option>Arm Stay</option><option>Arm Away</option><option>Any</option></select></label>
-                      <small>Add a time window, another device, or require a door to be closed.</small>
-                    </div>
-                  </section>
-                  <section>
-                    <div class="af-label"><h3>Then</h3><span>run in order</span></div>
-                    <ol class="af-actions">
-                      <li><span>1</span><small>Device</small><strong>Close laundry valve</strong></li>
-                      <li><span>2</span><small>Notify</small><strong>Needs Attention</strong></li>
-                    </ol>
-                    <button class="af-add" type="button">+ Add action</button>
-                  </section>
-                  <section class="af-note">
-                    <h3>Household actions stay with the device</h3>
-                    <p>Lock: lock or unlock. Light and switch: on or off. Thermostat: heat, cool, off, setpoint. Valve: open or close. Camera: record only. Panel: Disarm, Arm Stay, Arm Away.</p>
-                  </section>
-                  <section class="af-note af-arm">
-                    <h3>Arming rule</h3>
-                    <p>Away starts only after the panel reports Away. An open door keeps the current state. Failure shows on the security card.</p>
-                  </section>
-                </aside>
+                </div>
+                <div class="af-savebar"><button class="button button-primary" type="button" data-af-save>Save</button></div>
               </div>
             </div>
           </section>
@@ -518,7 +535,7 @@
     <script src="/vendor/lucide.min.js?v=20261216-plain-cards"></script>
     <script src="/js/device-catalog.js?v=20261216-no-demo"></script>
     <script src="/js/app.js?v=20261221-scene-edit"></script>
-    <script src="/js/station-live.js?v=20261221-vegas-all"></script>
+    <script src="/js/station-live.js?v=20261222-automation-engine"></script>
     <script src="/js/home-frame.js?v=20261221-scene-edit-icon"></script>
   </body>
 </html>

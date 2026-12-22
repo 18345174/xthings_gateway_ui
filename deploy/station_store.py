@@ -1,6 +1,6 @@
 """Station-owned storage on the RK3568.
 
-Activity, rooms, and lock-user metadata live in one local SQLite file.
+Activity, rooms, automations, and lock-user metadata live in one local SQLite file.
 Z-Wave JS, Home Assistant, Matter, and network keys stay in their own stores.
 """
 
@@ -12,6 +12,8 @@ import re
 import sqlite3
 import threading
 import time
+import uuid
+from datetime import datetime, timedelta
 from pathlib import Path
 
 VISIBLE_ACTIVITY_KINDS = frozenset({
@@ -162,6 +164,39 @@ def _schema(connection: sqlite3.Connection) -> None:
             node_id INTEGER PRIMARY KEY,
             card_json TEXT NOT NULL,
             updated_at TEXT NOT NULL
+        )
+        """
+    )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS automations (
+            id TEXT PRIMARY KEY,
+            position INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            icon TEXT NOT NULL,
+            state TEXT NOT NULL,
+            config_json TEXT NOT NULL,
+            summary_trigger TEXT NOT NULL DEFAULT '',
+            summary_condition TEXT NOT NULL DEFAULT '',
+            summary_action TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS automation_fires (
+            automation_id TEXT NOT NULL,
+            slot TEXT NOT NULL,
+            fired_at TEXT NOT NULL,
+            PRIMARY KEY (automation_id, slot)
+        )
+        """
+    )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS automation_variables (
+            name TEXT PRIMARY KEY,
+            value TEXT NOT NULL
         )
         """
     )
@@ -881,3 +916,367 @@ def recent_vlm_events(limit: int = 100) -> list[dict]:
 def vlm_snapshot_path(event_id: int) -> Path | None:
     path = vlm_snapshot_dir() / f"{event_id}.jpg"
     return path if path.is_file() else None
+
+
+_AUTOMATION_ICONS = frozenset({
+    "moon", "sun", "clock", "lock", "droplet", "bell", "shield",
+    "thermometer", "wind", "house", "siren", "waves",
+})
+_AUTOMATION_ID = re.compile(r"^[0-9a-fA-F-]{8,64}$")
+
+
+def _clean_summary(value: object) -> str:
+    return _text(value, 160)
+
+
+def _clean_automation(item: object, position: int) -> dict:
+    if not isinstance(item, dict):
+        raise ValueError("Each automation must be an object")
+    raw_id = str(item.get("id") or "").strip()
+    if raw_id and not _AUTOMATION_ID.fullmatch(raw_id):
+        raise ValueError("Automation id is invalid")
+    name = _text(item.get("name"), 80) or "New automation"
+    icon = _text(item.get("icon"), 40)
+    if icon not in _AUTOMATION_ICONS:
+        icon = "clock"
+    state = "active" if item.get("state") == "active" else "paused"
+    config = item.get("config") if isinstance(item.get("config"), dict) else {}
+    config_json = json.dumps(config, ensure_ascii=False, separators=(",", ":"))
+    if len(config_json) > 20_000:
+        raise ValueError("Automation is too large")
+    return {
+        "id": raw_id or str(uuid.uuid4()),
+        "position": position,
+        "name": name,
+        "icon": icon,
+        "state": state,
+        "config": config,
+        "config_json": config_json,
+        "trigger": _clean_summary(item.get("trigger")),
+        "condition": _clean_summary(item.get("condition")),
+        "action": _clean_summary(item.get("action")),
+    }
+
+
+def _automation_public(item: dict) -> dict:
+    return {
+        "id": item["id"],
+        "name": item["name"],
+        "icon": item["icon"],
+        "state": item["state"],
+        "config": item["config"],
+        "trigger": item["trigger"],
+        "condition": item["condition"],
+        "action": item["action"],
+    }
+
+
+def read_automations() -> list[dict]:
+    def read(connection: sqlite3.Connection) -> list[dict]:
+        rows = connection.execute(
+            """
+            SELECT id, name, icon, state, config_json, summary_trigger, summary_condition, summary_action
+            FROM automations
+            ORDER BY position ASC, rowid ASC
+            """
+        ).fetchall()
+        items = []
+        for row in rows:
+            try:
+                config = json.loads(row["config_json"])
+            except json.JSONDecodeError:
+                config = {}
+            if not isinstance(config, dict):
+                config = {}
+            items.append(
+                {
+                    "id": row["id"],
+                    "name": row["name"],
+                    "icon": row["icon"],
+                    "state": row["state"],
+                    "config": config,
+                    "trigger": row["summary_trigger"],
+                    "condition": row["summary_condition"],
+                    "action": row["summary_action"],
+                }
+            )
+        return items
+
+    try:
+        return _run(read)
+    except sqlite3.Error as error:
+        raise OSError("station database could not be read") from error
+
+
+def _clock_part(value: object) -> str:
+    text = str(value or "").strip()
+    return text.zfill(2) if text.isdigit() else ""
+
+
+def _clock_matches(trigger: dict, moment: datetime) -> bool:
+    return _clock_part(trigger.get("hour")) == f"{moment.hour:02d}" and _clock_part(trigger.get("minute")) == f"{moment.minute:02d}"
+
+
+def _schedule_matches(trigger: dict, moment: datetime) -> bool:
+    if not _clock_matches(trigger, moment):
+        return False
+    days = {part for part in str(trigger.get("week") or "").split(",") if part}
+    return str(moment.isoweekday()) in days
+
+
+def _trigger_matches(trigger: dict, moment: datetime) -> bool | None:
+    kind = trigger.get("type")
+    if kind == "time":
+        return _clock_matches(trigger, moment)
+    if kind == "schedule":
+        return _schedule_matches(trigger, moment)
+    return None
+
+
+def automation_is_due(rule: dict, moment: datetime) -> bool:
+    if rule.get("state") != "active":
+        return False
+    config = rule.get("config") if isinstance(rule.get("config"), dict) else {}
+    triggers = config.get("triggers") if isinstance(config.get("triggers"), list) else []
+    if not triggers:
+        return False
+    results = [_trigger_matches(item, moment) if isinstance(item, dict) else None for item in triggers]
+    if config.get("triggerLogic") == "and":
+        return all(result is True for result in results)
+    return any(result is True for result in results)
+
+
+def _alarm_active(readings: object) -> bool:
+    if not isinstance(readings, list):
+        return False
+    for reading in readings:
+        if not isinstance(reading, dict):
+            continue
+        label = str(reading.get("label") or "")
+        if not re.search(r"alarm type|alarm level|home security|^sensor status$", label, re.I):
+            continue
+        raw = reading.get("value")
+        if raw is None:
+            raw = reading.get("state")
+        text = str(raw or "").strip()
+        if re.search(r"idle|none|clear|^0$", text, re.I):
+            continue
+        if re.fullmatch(r"-?\d+(?:\.\d+)?", text):
+            if float(text) != 0:
+                return True
+            continue
+        if text:
+            return True
+    return False
+
+
+def automation_device_states(device: dict) -> set[str]:
+    if not isinstance(device, dict):
+        return set()
+    found: set[str] = set()
+    control = device.get("control_type")
+    if control == "lock":
+        lock = str(device.get("lock_state") or "")
+        if lock == "locked":
+            found.add("Locked")
+        elif lock == "unlocked":
+            found.add("Unlocked")
+        door = str(device.get("door_status") or "").lower()
+        if "open" in door:
+            found.add("Open")
+        elif door:
+            found.add("Closed")
+    elif control == "switch":
+        if device.get("switch_state") == "on":
+            found.add("On")
+        elif device.get("switch_state") == "off":
+            found.add("Off")
+    elif control == "thermostat":
+        thermo = device.get("thermostat") if isinstance(device.get("thermostat"), dict) else {}
+        mode = thermo.get("mode") if isinstance(thermo.get("mode"), dict) else {}
+        operating = thermo.get("operating_state") if isinstance(thermo.get("operating_state"), dict) else {}
+        if mode.get("label"):
+            found.add(str(mode["label"]))
+        if operating.get("label"):
+            found.add(str(operating["label"]))
+    page = str(device.get("sensor_page") or "")
+    leak = ""
+    impact = ""
+    for item in device.get("log") or []:
+        if not isinstance(item, dict):
+            continue
+        message = str(item.get("message") or "")
+        if re.search(r"water leak", message, re.I):
+            leak = message
+        if re.search(r"impact", message, re.I):
+            impact = message
+    alarm = _alarm_active(device.get("readings"))
+    if page == "water":
+        found.add("Clear" if re.search(r"cleared", leak, re.I) or not (leak or alarm) else "Leak")
+    elif page == "vibration":
+        found.add("Impact" if impact or alarm else "Clear")
+    elif page == "motion":
+        found.add("Motion" if alarm else "Clear")
+    elif page == "glass":
+        found.add("Glass break" if alarm else "Clear")
+    return found
+
+
+def automation_reading(device: dict, kind: str) -> float | None:
+    if not isinstance(device, dict):
+        return None
+    thermo = device.get("thermostat") if isinstance(device.get("thermostat"), dict) else {}
+    if kind == "temperature":
+        temperature = thermo.get("temperature") if isinstance(thermo.get("temperature"), dict) else {}
+        if isinstance(temperature.get("value"), (int, float)) and not isinstance(temperature.get("value"), bool):
+            return float(temperature["value"])
+    if kind == "humidity":
+        humidity = thermo.get("humidity") if isinstance(thermo.get("humidity"), dict) else {}
+        if isinstance(humidity.get("value"), (int, float)) and not isinstance(humidity.get("value"), bool):
+            return float(humidity["value"])
+    patterns = {
+        "temperature": r"temperature|°c|°f",
+        "humidity": r"humidity|%",
+        "power": r"watt|\bkw\b|\bw\b|electric|consumption",
+    }
+    pattern = patterns.get(kind)
+    if not pattern:
+        return None
+    for reading in device.get("readings") or []:
+        if not isinstance(reading, dict):
+            continue
+        blob = f"{reading.get('label') or ''} {reading.get('unit') or ''}"
+        if not re.search(pattern, blob, re.I):
+            continue
+        for key in ("value", "state"):
+            raw = reading.get(key)
+            if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+                return float(raw)
+            if isinstance(raw, str):
+                match = re.search(r"-?\d+(?:\.\d+)?", raw)
+                if match:
+                    return float(match.group(0))
+    return None
+
+
+def automation_event_code(entry: dict) -> str:
+    if not isinstance(entry, dict):
+        return ""
+    message = str(entry.get("message") or "")
+    kind = str(entry.get("kind") or "")
+    if kind == "lock" and re.search(r"manual lock", message, re.I):
+        return "manual-lock"
+    if kind == "unlock" and re.search(r"manual unlock", message, re.I):
+        return "manual-unlock"
+    if kind == "lock" and re.search(r"rf lock", message, re.I):
+        return "rf-lock"
+    if kind == "unlock" and re.search(r"rf unlock", message, re.I):
+        return "rf-unlock"
+    if re.search(r"impact detected", message, re.I):
+        return "impact"
+    if re.search(r"water leak detected", message, re.I):
+        return "leak"
+    if re.search(r"water leak cleared", message, re.I):
+        return "leak-clear"
+    if re.search(r"turned on", message, re.I):
+        return "turned-on"
+    if re.search(r"turned off", message, re.I):
+        return "turned-off"
+    return ""
+
+
+def set_automation_state(automation_id: str, state: str) -> None:
+    if state not in {"active", "paused"}:
+        raise ValueError("Automation state is invalid")
+
+    def write(connection: sqlite3.Connection) -> None:
+        connection.execute("UPDATE automations SET state = ? WHERE id = ?", (state, automation_id))
+
+    try:
+        _run(write, write=True)
+    except sqlite3.Error as error:
+        raise OSError("station database could not be updated") from error
+
+
+def set_automation_variable(name: str, value: str) -> None:
+    clean_name = _text(name, 80)
+    if not clean_name:
+        raise ValueError("Variable name is required")
+
+    def write(connection: sqlite3.Connection) -> None:
+        connection.execute(
+            """
+            INSERT INTO automation_variables(name, value) VALUES (?, ?)
+            ON CONFLICT(name) DO UPDATE SET value = excluded.value
+            """,
+            (clean_name, _text(value, 200)),
+        )
+
+    try:
+        _run(write, write=True)
+    except sqlite3.Error as error:
+        raise OSError("station database could not be updated") from error
+
+
+def claim_automation_fire(automation_id: str, slot: str) -> bool:
+    fired_at = datetime.now().astimezone().isoformat(timespec="seconds")
+
+    def write(connection: sqlite3.Connection) -> bool:
+        cutoff = (datetime.now().astimezone() - timedelta(days=3)).isoformat(timespec="seconds")
+        connection.execute("DELETE FROM automation_fires WHERE fired_at < ?", (cutoff,))
+        cursor = connection.execute(
+            """
+            INSERT INTO automation_fires(automation_id, slot, fired_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(automation_id, slot) DO NOTHING
+            """,
+            (automation_id, slot, fired_at),
+        )
+        return cursor.rowcount == 1
+
+    try:
+        return _run(write, write=True)
+    except sqlite3.Error as error:
+        raise OSError("station database could not be updated") from error
+
+
+def replace_automations(items: object) -> list[dict]:
+    if not isinstance(items, list) or len(items) > 100:
+        raise ValueError("automations must be a list of at most 100 rules")
+    cleaned = [_clean_automation(item, index) for index, item in enumerate(items)]
+    seen = set()
+    for item in cleaned:
+        if item["id"] in seen:
+            raise ValueError("Automation id is duplicated")
+        seen.add(item["id"])
+
+    def write(connection: sqlite3.Connection) -> list[dict]:
+        connection.execute("DELETE FROM automations")
+        connection.executemany(
+            """
+            INSERT INTO automations (
+                id, position, name, icon, state, config_json,
+                summary_trigger, summary_condition, summary_action
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    item["id"],
+                    item["position"],
+                    item["name"],
+                    item["icon"],
+                    item["state"],
+                    item["config_json"],
+                    item["trigger"],
+                    item["condition"],
+                    item["action"],
+                )
+                for item in cleaned
+            ],
+        )
+        return [_automation_public(item) for item in cleaned]
+
+    try:
+        return _run(write, write=True)
+    except sqlite3.Error as error:
+        raise OSError("station database could not be updated") from error
