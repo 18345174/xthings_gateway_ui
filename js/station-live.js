@@ -1759,7 +1759,7 @@
     if (grid.dataset.signature === signature) return;
     grid.dataset.signature = signature;
     grid.innerHTML = cameras.map((camera) => `
-      <article class="poc-video-card">
+      <article class="poc-video-card" data-review-camera="${escapeHtml(camera.id)}" data-review-name="${escapeHtml(camera.name)}">
         <div class="poc-video-frame">
           <video muted playsinline autoplay data-camera-entity="${escapeHtml(camera.primary_entity_id)}"></video>
           <div class="video-stream-fallback" hidden>${escapeHtml(camera.name)} · live stream connecting</div>
@@ -1898,6 +1898,7 @@
         risk: level === "high" || level === "low",
         severity: level,
         source: event.camera || "Camera",
+        cameraId: event.camera_id || "",
         id: event.id,
         title: analysis.body,
         detail: "",
@@ -1924,6 +1925,23 @@
           ? `<div class="stream-day"><span>${day === today ? "Today" : escapeHtml(day)}</span>${day === today ? `<b>${escapeHtml(day)}</b>` : ""}</div>`
           : "";
         lastDay = day || lastDay;
+        if (event.cameraId) {
+          const people = event.analysis?.people;
+          const riskLabel = event.analysis?.riskLabel || "";
+          return `${heading}
+            <article class="stream-event is-camera-event ${event.risk ? "risk-event" : ""}" data-review-camera="${escapeHtml(event.cameraId)}" data-review-name="${escapeHtml(event.source)}" data-review-event="${escapeHtml(event.id)}" data-review-start="${escapeHtml(event.created_at)}" data-event-id="${event.id ?? ""}" data-event-type="${escapeHtml(event.type)}" data-event-severity="${escapeHtml(event.severity || "none")}" data-event-risk="${event.risk ? "true" : "false"}" data-event-search="${escapeHtml(event.search)}">
+              <span class="stream-time">${Number.isNaN(created.getTime()) ? "--:--" : zoneText(created, { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" })}<small>${activityAgeLabel(created)}</small></span>
+              <span class="stream-line"><i class="stream-dot ${level === "high" ? "critical" : level === "low" ? "warning" : "success"}"></i></span>
+              <div class="stream-event-body activity-camera-card">
+                ${event.snapshotUrl ? `<img class="activity-camera-frame" src="${escapeHtml(event.snapshotUrl)}" alt="" />` : `<span class="activity-camera-frame"></span>`}
+                <div class="activity-camera-copy">
+                  <div class="stream-event-heading"><span class="event-type-badge ${escapeHtml(event.badge)}">${escapeHtml(event.label)}</span><span class="event-source">${escapeHtml(event.source)}</span></div>
+                  <h3><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7" r="3"/><path d="M6.5 20v-1.2A3.8 3.8 0 0 1 10.3 15h3.4a3.8 3.8 0 0 1 3.8 3.8V20"/></svg>${escapeHtml(event.title || "Person detected")}</h3>
+                  ${event.analysis ? `<div class="analysis-meta"><span class="analysis-count">${people} ${people === 1 ? "person" : "people"}</span>${riskLabel ? `<span class="analysis-risk is-${escapeHtml(riskLabel.toLowerCase())}">${escapeHtml(riskLabel)}</span>` : ""}</div>` : ""}
+                </div>
+              </div>
+            </article>`;
+        }
         return `${heading}
           <article class="stream-event ${event.risk ? "risk-event" : ""}" data-event-id="${event.id ?? ""}" data-event-type="${escapeHtml(event.type)}" data-event-severity="${escapeHtml(event.severity || "none")}" data-event-risk="${event.risk ? "true" : "false"}" data-event-search="${escapeHtml(event.search)}">
             <span class="stream-time">${Number.isNaN(created.getTime()) ? "--:--" : zoneText(created, { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" })}<small>${activityAgeLabel(created)}</small></span>
@@ -3702,6 +3720,13 @@
   }
 
   document.addEventListener("click", (event) => {
+    const review = event.target.closest("[data-review-camera]");
+    if (review) {
+      event.preventDefault();
+      event.stopPropagation();
+      window.openStationReview?.({ id: review.dataset.reviewCamera, name: review.dataset.reviewName, eventId: review.dataset.reviewEvent || "", eventStart: review.dataset.reviewStart || "" });
+      return;
+    }
     const liveView = event.target.closest("[data-camera-live]");
     if (liveView) {
       document.querySelector("[data-view='live']")?.click();

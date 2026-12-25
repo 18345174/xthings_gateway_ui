@@ -852,11 +852,8 @@ def event_hour_counts(since: str, until: str) -> dict[str, int]:
 
     def read(connection: sqlite3.Connection) -> dict[str, int]:
         counts: dict[str, int] = {}
-        for row in connection.execute(
-            "SELECT hour, count FROM vlm_hour_counts WHERE hour >= ? AND hour < ?",
-            (since[:13], until[:13]),
-        ):
-            counts[str(row["hour"])] = int(row["count"])
+        # Periodic VLM frame analyses stay in vlm_events, but they are not
+        # dashboard activity. Only device and system events feed the bars.
         for row in connection.execute(
             """
             SELECT substr(time, 1, 13) AS hour, COUNT(*) AS count

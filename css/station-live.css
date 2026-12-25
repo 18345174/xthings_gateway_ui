@@ -5912,7 +5912,11 @@ body:has(#view-activity.active) .content {
 }
 
 .station-logo-button {
-  display: block;
+  display: inline-flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: flex-end;
+  gap: 8px;
   margin: 0;
   padding: 0;
   border: 0;
@@ -5920,7 +5924,18 @@ body:has(#view-activity.active) .content {
   background: transparent;
   box-shadow: none;
   cursor: default;
+  white-space: nowrap;
   -webkit-tap-highlight-color: transparent;
+}
+.station-logo-name {
+  display: block;
+  color: #111;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1;
+  padding-bottom: 7px;
+  white-space: nowrap;
 }
 
 .station-logo-button:hover,

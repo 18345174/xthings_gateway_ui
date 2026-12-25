@@ -121,13 +121,14 @@
     }
     return new Date(utc);
   };
+  const isVlmSample = (item) => Boolean(item && (item.entity_id || String(item.snapshot_url || "").includes("/api/station/activity/vlm/")));
   const hourCounts = () => {
     if (Array.isArray(state.todayHours) && state.todayHours.length === 24) return state.todayHours.slice();
     const counts = Array.from({ length: 24 }, () => 0);
     const start = dayStart();
     const end = start.getTime() + 24 * 3600000;
     const stamp = (value) => eventDate(value);
-    [...events().map((item) => stamp(item.created_at)), ...activity().map((item) => stamp(item.time))].forEach((time) => {
+    [...events().filter((item) => !isVlmSample(item)).map((item) => stamp(item.created_at)), ...activity().map((item) => stamp(item.time))].forEach((time) => {
       if (!time) return;
       const ms = time.getTime();
       if (ms < start.getTime() || ms >= end) return;
@@ -189,6 +190,8 @@
         kind: "ai",
         action: "analysis",
         eventId: event.id,
+        cameraId: event.camera_id || "",
+        createdAt: event.created_at || "",
         tag: whenLabel(event.created_at),
         title: event.camera || "Camera",
         detail: behavior,
@@ -527,7 +530,8 @@
             : item.action === "device"
               ? ` data-attention="device" data-device-id="${escapeHtml(item.deviceId)}"`
               : ` data-open="${escapeHtml(item.view)}"`;
-          return `<button class="hf-alert is-${escapeHtml(item.kind)}" type="button"${action}><span class="hf-alert-icon">${item.shot ? `<img alt="" src="${escapeHtml(item.shot)}">` : alertIcon[item.kind] || ""}</span><span class="hf-alert-copy"><strong>${escapeHtml(item.title)}</strong><small>${escapeHtml(item.detail)}</small></span>${item.tag ? `<time class="hf-alert-time">${escapeHtml(item.tag)}</time>` : ""}</button>`;
+          const review = item.cameraId ? ` data-review-camera="${escapeHtml(item.cameraId)}" data-review-name="${escapeHtml(item.title)}" data-review-event="${escapeHtml(item.eventId)}" data-review-start="${escapeHtml(item.createdAt)}"` : "";
+          return `<button class="hf-alert is-${escapeHtml(item.kind)}${item.cameraId ? " is-event" : ""}" type="button"${action}${review}><span class="hf-alert-icon">${item.shot ? `<img alt="" src="${escapeHtml(item.shot)}">` : alertIcon[item.kind] || ""}</span><span class="hf-alert-copy"><strong>${escapeHtml(item.title)}</strong><small>${escapeHtml(item.detail)}</small></span>${item.tag ? `<time class="hf-alert-time">${escapeHtml(item.tag)}</time>` : ""}</button>`;
         }).join("")}</div>`
       : `<div class="hf-empty"><div><b>✓</b><strong>All clear</strong><small>Nothing needs attention</small></div></div>`;
     return `<section class="hf-card hf-attention"><div class="hf-attention-head"><h2>Needs Attention</h2></div>${body}</section>`;
@@ -539,7 +543,7 @@
     box.id = "hfAnalysisDialog";
     box.className = "hf-dialog";
     box.hidden = true;
-    box.innerHTML = `<div class="hf-dialog-card" role="dialog" aria-modal="true" aria-labelledby="hfAnalysisTitle"><button class="hf-dialog-close" type="button" data-dialog-close aria-label="Close">×</button><img data-dialog-image alt="" /><div class="hf-dialog-copy"><h2 id="hfAnalysisTitle" data-dialog-title></h2><time data-dialog-time></time><p data-dialog-count></p><p data-dialog-body></p></div></div>`;
+    box.innerHTML = `<div class="hf-dialog-card hf-analysis" role="dialog" aria-modal="true" aria-labelledby="hfAnalysisTitle"><div class="hf-analysis-photo"><img data-dialog-image alt="" /></div><div class="hf-analysis-copy"><button class="hf-dialog-close" type="button" data-dialog-close aria-label="Close">×</button><p class="hf-analysis-kicker">Vision analysis</p><h2 id="hfAnalysisTitle" data-dialog-title></h2><p class="hf-analysis-time" data-dialog-time></p><div class="hf-analysis-stats"><div class="hf-analysis-stat"><span>People</span><b data-dialog-count></b></div><div class="hf-analysis-stat"><span>Risk</span><b data-dialog-risk></b></div></div><div class="hf-analysis-scene"><span data-dialog-label>Scene</span><p data-dialog-body></p></div></div></div>`;
     const close = () => {
       if (box.hidden) return;
       box.hidden = true;
@@ -568,13 +572,19 @@
     const image = box.querySelector("[data-dialog-image]");
     const people = Number(event.people);
     const behavior = String(event.behavior || "").replace(/\s+/g, " ").trim() || "Scene analyzed";
+    const risk = String(event.risk_level || "none").toLowerCase();
+    const riskLabel = risk === "high" ? "High" : risk === "low" ? "Low" : "Clear";
     box.querySelector(".hf-dialog-card").classList.toggle("is-text", !event.snapshot_url);
     image.hidden = !event.snapshot_url;
     image.src = event.snapshot_url || "";
     image.alt = event.camera || "Camera analysis";
     box.querySelector("[data-dialog-title]").textContent = event.camera || "Camera";
     box.querySelector("[data-dialog-time]").textContent = whenLabel(event.created_at);
-    box.querySelector("[data-dialog-count]").textContent = Number.isFinite(people) ? `${people} ${people === 1 ? "person" : "people"}` : "";
+    box.querySelector("[data-dialog-count]").textContent = Number.isFinite(people) ? String(people) : "–";
+    const riskNode = box.querySelector("[data-dialog-risk]");
+    riskNode.textContent = riskLabel;
+    riskNode.className = risk === "high" ? "is-high" : risk === "low" ? "is-low" : "is-clear";
+    box.querySelector("[data-dialog-label]").textContent = people > 0 ? "Behavior" : "Scene";
     box.querySelector("[data-dialog-body]").textContent = behavior;
     const wasHidden = box.hidden;
     box.hidden = false;
@@ -655,7 +665,10 @@
     if (base.endsWith(device.snapshot_url)) return current.src;
     return `${device.snapshot_url}?t=${Date.now()}`;
   };
-  const cameraButton = (device) => `<button class="hf-cam" type="button" data-open="live">${device.snapshot_url ? `<img alt="${escapeHtml(device.name)}" src="${escapeHtml(cameraShot(device))}" data-live-snapshot="${escapeHtml(device.primary_entity_id || device.id || "")}">` : ""}<span class="hf-cam-meta"><b class="${device.online === false ? "is-off" : ""}">${device.online === false ? "OFF" : "LIVE"}</b><strong>${escapeHtml(device.name)}</strong></span></button>`;
+  const cameraButton = (device) => {
+    const live = `/api/station/camera/${encodeURIComponent(device.id)}/live.mjpeg`;
+    return `<button class="hf-cam" type="button" data-review-camera="${escapeHtml(device.id)}" data-review-name="${escapeHtml(device.name)}"><img alt="${escapeHtml(device.name)}" src="${escapeHtml(live)}"><span class="hf-cam-meta"><b class="${device.online === false ? "is-off" : ""}">${device.online === false ? "OFF" : "LIVE"}</b><strong>${escapeHtml(device.name)}</strong></span></button>`;
+  };
 
   const floor = () => {
     const all = devices().filter(inArea);
@@ -663,15 +676,9 @@
     const cards = others();
     const areas = ["all", ...new Set(devices().map((device) => device.area).filter(Boolean))];
     const areaCount = (area) => devices().filter((device) => area === "all" || device.area === area).length;
-    const fullCount = Math.floor(cams.length / 3) * 3;
-    const complete = cams.slice(0, fullCount);
-    const tail = cams.slice(fullCount);
-    const cameraRows = complete.length ? `<div class="hf-cams">${complete.map(cameraButton).join("")}</div>` : "";
-    const beside = tail.length === 1 ? cards.slice(0, 4) : cards;
-    const wrapped = tail.length === 1 ? cards.slice(4) : [];
-    const mixed = tail.length ? `<div class="hf-mix is-${tail.length}"><div class="hf-mix-cams">${tail.map(cameraButton).join("")}</div>${beside.length ? `<div class="hf-side">${beside.map(deviceButton).join("")}</div>` : ""}</div>` : "";
-    const belowCards = tail.length ? wrapped : cards;
-    const below = belowCards.length ? `<div class="hf-device-grid">${belowCards.map(deviceButton).join("")}</div>` : "";
+    const cameraRows = cams.length ? `<div class="hf-cams">${cams.map(cameraButton).join("")}</div>` : "";
+    const below = cards.length ? `<div class="hf-device-grid">${cards.map(deviceButton).join("")}</div>` : "";
+    const mixed = "";
     const summary = [`${cams.length} camera${cams.length === 1 ? "" : "s"}`, `${cards.length} device${cards.length === 1 ? "" : "s"}`].join(" · ");
     return `<section class="hf-card hf-floor">
       <div class="hf-floor-head"><h2>Devices by area</h2><span>${summary}</span></div>
@@ -731,6 +738,11 @@
       event.preventDefault();
       if (button.dataset.attention === "analysis") {
         const item = events().find((entry) => String(entry.id) === button.dataset.eventId);
+        if (item?.camera_id && window.openStationReview) {
+          event.stopPropagation();
+          window.openStationReview({ id: item.camera_id, name: item.camera || item.camera_id, eventId: item.id, eventStart: item.created_at || "" });
+          return;
+        }
         if (item) openAnalysis(item);
         return;
       }
@@ -790,7 +802,7 @@
       summary.vlm_events = mergeById(summary.vlm_events, previous.vlm_events);
       summary.activity_events = mergeById(summary.activity_events, previous.activity_events);
       state.now = new Date();
-      countFreshEvents(summary.vlm_events, previousVlm, "created_at", "vlm");
+      countFreshEvents((summary.vlm_events || []).filter((item) => !isVlmSample(item)), previousVlm, "created_at", "vlm");
       countFreshEvents(summary.activity_events, previousActivity, "time", "activity");
       if ((!Array.isArray(summary.devices) || !summary.devices.length) && Array.isArray(previous.devices) && previous.devices.length) {
         summary.devices = previous.devices;

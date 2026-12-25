@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import frigate_bridge
+
 import base64
 import calendar
 import hashlib
@@ -3372,9 +3374,17 @@ def devices_page() -> dict:
 def activity_page(since: str = "", until: str = "") -> dict:
     _header, devices = station_zwave_view(False)
     try:
-        vlm_events = station_store.recent_vlm_events()
+        vlm_events = list(station_store.recent_vlm_events())
     except OSError:
         vlm_events = []
+    try:
+        seen = {item.get("id") for item in vlm_events if isinstance(item, dict)}
+        for item in frigate_bridge.person_activity():
+            if item.get("id") not in seen:
+                vlm_events.append(item)
+                seen.add(item.get("id"))
+    except Exception:
+        pass
     try:
         today_hours = station_store.event_hour_counts(since, until) if since and until else {}
     except OSError:
@@ -3900,6 +3910,8 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_GET(self) -> None:
         path = urllib.parse.urlsplit(self.path).path
+        if frigate_bridge.handle(self, path):
+            return
         if path == "/api/station/health":
             self.send_json(
                 {

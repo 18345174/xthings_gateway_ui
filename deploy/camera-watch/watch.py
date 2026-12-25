@@ -19,6 +19,7 @@ API = "http://127.0.0.1:8080/v1/chat/completions"
 HEALTH = "http://127.0.0.1:8080/health"
 ACTIVITY = "http://127.0.0.1:4180/api/station/activity/vlm"
 INTERVAL = 30
+NEXT_CAMERA_AT = {}
 RESTART_COOLDOWN = 90
 ALIVE_5XX_BEFORE_RESTART = 4
 FAILED_RESTART_BACKOFF = 600
@@ -49,7 +50,10 @@ PROMPT = (
     "You are a security vision analysis assistant. Output only JSON with no extra text, "
     "explanations or comments. Required JSON fields:\n"
     "people_count: Confirmed number of people in the frame, numeric type\n"
-    "human_behavior: Describe what the people are doing\n"
+    "scene: Describe the visible scene in one or two sentences. Always required, including when nobody is present. "
+    "Never use None, null, or an empty string.\n"
+    "human_behavior: If people_count is 0, use an empty string. "
+    "If people_count is greater than 0, describe what the people are doing.\n"
     'risk_level: Risk level, must be one of "High", "Medium", "Low"'
 )
 
@@ -367,7 +371,7 @@ def online_onvif_cameras():
         payload = json.loads(response.read().decode("utf-8"))
     cameras = []
     for device in payload.get("devices") or []:
-        if device.get("kind") != "camera" or device.get("protocol") != "ONVIF":
+        if device.get("kind") != "camera":
             continue
         if not device.get("online"):
             continue
@@ -427,13 +431,21 @@ def parse_model(text):
     except (TypeError, ValueError) as error:
         log("%s discarded incomplete model reply: %s" % (stamp(), _sentence(raw)[:300]))
         raise ValueError("model omitted the JSON report") from error
-    human = _sentence(data.get("human_behavior"))
+    def _placeholder(value):
+        return _sentence(value).lower() in ("", "none", "null", "n/a", "na", "nil")
+
+    scene = "" if _placeholder(data.get("scene")) else _sentence(data.get("scene"))
+    human = "" if _placeholder(data.get("human_behavior")) else _sentence(data.get("human_behavior"))
     risk_label = _sentence(data.get("risk_level")).capitalize()
-    if people < 0 or people > 99 or not human or risk_label not in ("High", "Medium", "Low"):
+    if people == 0:
+        text = scene or human
+    else:
+        text = human or scene
+    if people < 0 or people > 99 or not text or risk_label not in ("High", "Medium", "Low"):
         log("%s discarded incomplete model reply: %s" % (stamp(), _sentence(raw)[:300]))
         raise ValueError("model omitted the JSON report")
     api_level = {"High": "high", "Medium": "low", "Low": "none"}[risk_label]
-    return human[:500], people, api_level, risk_label
+    return text[:500], people, api_level, risk_label
 
 
 
@@ -665,6 +677,26 @@ def publish(camera, scene, people, risk_level, detail, jpeg, request_id):
         raise
 
 
+NEXT_TURN = 0
+NEXT_AT = 0.0
+
+
+def claim_due_camera(cameras):
+    """Alternate cameras. The next frame starts 30 seconds after the previous one finishes."""
+    global NEXT_TURN
+    now = time.monotonic()
+    if NEXT_AT > now:
+        return None, NEXT_AT - now
+    NEXT_TURN %= len(cameras)
+    return cameras[NEXT_TURN], 0.0
+
+
+def advance_camera(camera):
+    global NEXT_TURN, NEXT_AT
+    NEXT_TURN += 1
+    NEXT_AT = time.monotonic() + INTERVAL
+
+
 def cycle():
     reload_after_npu_reset()
     cycle_id = uuid.uuid4().hex[:12]
@@ -680,13 +712,16 @@ def cycle():
             error=_safe_error(error),
         )
         log("%s ERROR camera list %s" % (stamp(), _safe_error(error)))
-        return
+        return 5
     diagnostic("cycle_start", include_pcie=True, cycle_id=cycle_id, cameras=len(cameras))
     if not cameras:
-        log("%s ERROR no online ONVIF camera" % stamp())
+        log("%s ERROR no online camera" % stamp())
         diagnostic("cycle_empty", cycle_id=cycle_id)
-        return
-    for index, camera in enumerate(cameras, start=1):
+        return INTERVAL
+    camera, wait = claim_due_camera(cameras)
+    if camera is None:
+        return wait
+    for index, camera in enumerate([camera], start=1):
         request_id = "%s-%d" % (cycle_id, index)
         camera_name = camera["name"]
         request_started = time.monotonic()
@@ -744,12 +779,14 @@ def cycle():
                 elapsed_ms=round((time.monotonic() - request_started) * 1000),
             )
             log("%s ERROR %s %s" % (stamp(), camera_name, error))
+        advance_camera(camera)
     diagnostic(
         "cycle_complete",
         include_pcie=True,
         cycle_id=cycle_id,
         elapsed_ms=round((time.monotonic() - started) * 1000),
     )
+    return 0
 
 
 def main():
@@ -777,11 +814,9 @@ def main():
             kernel=kernel_tail(),
         )
     while True:
-        started = time.monotonic()
-        cycle()
-        remaining = INTERVAL - (time.monotonic() - started)
-        if remaining > 0:
-            time.sleep(remaining)
+        wait = cycle()
+        if wait and wait > 0:
+            time.sleep(wait)
 
 
 if __name__ == "__main__":
